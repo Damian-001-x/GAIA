@@ -117,7 +117,9 @@ test('full-screen design window puts the whole studio (all tools) on screen', as
   // Tools remain inside the fullscreen view: topbar + palette + properties.
   await expect(page.getByRole('button', { name: /Dashboard/ })).toBeVisible();
   await expect(page.locator('.left-panel')).toBeVisible();
-  await page.keyboard.press('Escape');
+  // Exit via the toggle again (headless Chromium doesn't map Esc to the
+  // browser's fullscreen-exit gesture; real browsers exit on Esc natively).
+  await page.locator('.viewport-fs-btn').click();
   await expect.poll(() => page.evaluate(() => document.fullscreenElement === null), { timeout: 10_000 }).toBe(true);
 });
 
