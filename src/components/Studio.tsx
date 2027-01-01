@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box, ChevronLeft, CircleDot, Cone, Copy, Crosshair, Cuboid, Cylinder, Download, Eye, EyeOff,
   Globe, Lock, PanelLeft, PanelRight, Printer, Redo2, Ruler, Save, SlidersHorizontal, Sparkles, Square,
-  Trash2, Undo2, Unlock, Wand2, X, Scan,
+  Trash2, Undo2, Unlock, Wand2, X, Scan, Shapes,
   Axis3d, Grid3x3, MousePointer2, Flag, Keyboard, Link2,
   MessageSquare, BadgeCheck, Calculator, Play, Upload, Layers, PenLine, Wrench, Maximize, Minimize,
 } from 'lucide-react';
@@ -34,7 +34,7 @@ import GeneratorPanel from './GeneratorPanel';
 import CustomisePanel from './CustomisePanel';
 
 const KIND_ICONS: Record<PrimitiveKind, typeof Box> = {
-  box: Box, sphere: Globe, cylinder: Cylinder, cone: Cone, plane: Square, torus: CircleDot,
+  box: Box, sphere: Globe, cylinder: Cylinder, cone: Cone, plane: Square, torus: CircleDot, feature: Shapes,
 };
 const SWATCHES = ['#38bdf8', '#34d399', '#fbbf24', '#fb7185', '#a78bfa', '#f1f5f9', '#94a3b8', '#1f2937', '#ef4444', '#22c55e', '#3b82f6', '#f97316'];
 

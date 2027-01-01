@@ -8,8 +8,16 @@
  * docs/ARCHITECTURE.md.
  */
 
+import { buildFeatureMesh, meshBounds, meshVolumeM3, type FeatureSpec } from './features';
+
 export type Vec3 = [number, number, number];
-export type PrimitiveKind = 'box' | 'sphere' | 'cylinder' | 'cone' | 'plane' | 'torus';
+/**
+ * 'feature' = parametric feature solid (loft/revolution/sweep/extrude — see
+ * lib/features.ts); the design-intent default for generated geometry. The
+ * primitive kinds remain only for the kernel exception path: palette parts,
+ * construction references and simple manufactured components (tanks, rings).
+ */
+export type PrimitiveKind = 'box' | 'sphere' | 'cylinder' | 'cone' | 'plane' | 'torus' | 'feature';
 export type StudioId =
   | 'core' | 'architecture' | 'mechanical' | 'product'
   | 'automotive' | 'aerospace' | 'electrical' | 'industrial';
@@ -104,8 +112,14 @@ export interface SceneObject {
    * Primitive dimensions in metres.
    * box/plane: [width, height, depth] · sphere: [diameter, diameter, diameter]
    * cylinder/cone: [diameter, height, diameter] · torus: [outer Ø, tube Ø, outer Ø]
+   * feature: bounding-box dimensions of the parametric solid (the mesh is
+   * generated from `feature`; size acts as a stretch scale over the spec).
    */
   size: Vec3;
+  /** Parametric feature definition (kind 'feature' only): loft / revolution /
+   *  sweep / extrude spec. Additive optional field — older files without it
+   *  are pure primitives and load unchanged. */
+  feature?: FeatureSpec;
   /** Group membership (§14.2 group/ungroup) — objects keep world transforms. */
   groupId?: string;
   /** Functional role within its system (wall, wheel, governing body…), used by
@@ -221,10 +235,11 @@ const DEFAULT_SIZES: Record<PrimitiveKind, Vec3> = {
   cone: [1.2, 1.4, 1.2],
   plane: [3.2, 0.06, 2.4],
   torus: [1.4, 0.42, 1.4],
+  feature: [1, 1, 1],
 };
 
 export const KIND_LABELS: Record<PrimitiveKind, string> = {
-  box: 'Box', sphere: 'Sphere', cylinder: 'Cylinder', cone: 'Cone', plane: 'Plane / slab', torus: 'Torus',
+  box: 'Box', sphere: 'Sphere', cylinder: 'Cylinder', cone: 'Cone', plane: 'Plane / slab', torus: 'Torus', feature: 'Feature solid',
 };
 
 export function defaultSize(kind: PrimitiveKind): Vec3 {
@@ -258,6 +273,7 @@ export function makeObject(
     ...(overrides.role ? { role: overrides.role } : {}),
     ...(overrides.confidence ? { confidence: overrides.confidence } : {}),
     ...(overrides.materialProfile ? { materialProfile: overrides.materialProfile } : {}),
+    ...(overrides.feature ? { feature: overrides.feature } : {}),
     ...(overrides.notes ? { notes: overrides.notes } : {}),
     position: overrides.position ?? [0, 0.5, 0],
     rotationDeg: overrides.rotationDeg ?? [0, 0, 0],
@@ -291,12 +307,27 @@ export function halfHeight(o: SceneObject): number {
 export function approxVolume(o: SceneObject): number {
   const s = o.scale[0] * o.scale[1] * o.scale[2];
   const [a, b, c] = o.size;
+  if (o.kind === 'feature' && o.feature) {
+    // True tessellated volume of the parametric solid, scaled by the
+    // effective stretch (size over spec bounds × object scale). Imported
+    // lazily via the module graph (features.ts is type-only toward domain,
+    // so there is no runtime cycle).
+    try {
+      const mesh = buildFeatureMesh(o.feature);
+      const bounds = meshBounds(mesh.positions);
+      const stretch = [0, 1, 2].map((i) => (o.scale[i] * o.size[i]) / Math.max(1e-6, bounds.size[i]));
+      return meshVolumeM3(mesh.positions, mesh.indices) * stretch[0] * stretch[1] * stretch[2];
+    } catch {
+      return a * b * c * s * 0.6; // broken spec → conservative fallback, flagged by admin scan
+    }
+  }
   switch (o.kind) {
     case 'box': case 'plane': return a * b * c * s;
     case 'sphere': { const r = a / 2; return (4 / 3) * Math.PI * r ** 3 * s; }
     case 'cylinder': return Math.PI * (a / 2) ** 2 * b * s;
     case 'cone': return (Math.PI * (a / 2) ** 2 * b) / 3 * s;
     case 'torus': { const R = Math.max(0.01, a / 2 - b / 2); const r = b / 2; return 2 * Math.PI * Math.PI * R * r * r * s; }
+    case 'feature': return a * b * c * s * 0.6; // spec handled above; spec-less fallback
   }
 }
 
@@ -451,7 +482,13 @@ export function validateProject(data: unknown): { ok: boolean; errors: string[];
     p.objects.forEach((raw, i) => {
       const o = raw as Record<string, unknown>;
       const where = `objects[${i}]`;
-      if (!PRIMITIVE_KINDS.includes(o.kind as PrimitiveKind)) errors.push(`${where}: unknown kind "${String(o.kind)}".`);
+      if (!PRIMITIVE_KINDS.includes(o.kind as PrimitiveKind) && o.kind !== 'feature') errors.push(`${where}: unknown kind "${String(o.kind)}".`);
+      if (o.kind === 'feature') {
+        const f = o.feature as { type?: unknown } | undefined;
+        if (!f || typeof f !== 'object' || !['loft', 'revolution', 'sweep', 'extrude'].includes(String(f.type))) {
+          errors.push(`${where}: feature object needs a feature spec (loft/revolution/sweep/extrude).`);
+        }
+      }
       if (typeof o.id !== 'string' || !o.id) errors.push(`${where}: missing id.`);
       if (!isVec3(o.position)) errors.push(`${where}: position must be [x,y,z] numbers.`);
       if (!isVec3(o.size)) errors.push(`${where}: size must be [x,y,z] numbers.`);

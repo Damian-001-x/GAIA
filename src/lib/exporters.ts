@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { Ga1aProject, SceneObject } from './domain';
 import { serializeProject } from './domain';
-import { objectMatrix, primitiveGeometry } from './geometry3d';
+import { objectGeometry, objectMatrix } from './geometry3d';
 
 /** Real, working exports (spec §9): native JSON, STL mesh, SVG plan & drawing sheet. */
 
@@ -31,7 +31,7 @@ export function buildStl(objects: SceneObject[]): string {
   const solids: string[] = [];
   for (const o of objects) {
     if (!o.visible) continue;
-    const geo = primitiveGeometry(o.kind, o.size).toNonIndexed();
+    const geo = objectGeometry(o).toNonIndexed();
     const pos = geo.attributes.position as THREE.BufferAttribute;
     const m = objectMatrix(o);
     const v = new THREE.Vector3();
@@ -108,7 +108,7 @@ export function buildObj(p: Ga1aProject, objects: SceneObject[]): string {
   const v3 = new THREE.Vector3();
   const n3 = new THREE.Vector3();
   for (const o of visible) {
-    const geo = primitiveGeometry(o.kind, o.size).toNonIndexed();
+    const geo = objectGeometry(o).toNonIndexed();
     const pos = geo.attributes.position as THREE.BufferAttribute;
     const nor = geo.attributes.normal as THREE.BufferAttribute | undefined;
     const m = objectMatrix(o);

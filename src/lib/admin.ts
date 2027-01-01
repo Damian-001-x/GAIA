@@ -12,6 +12,7 @@
 import type { Ga1aProject, SceneObject, Vec3 } from './domain';
 import { PRIMITIVE_KINDS, createId, validateProject } from './domain';
 import { MATERIAL_PROFILES } from './materials';
+import { validateFeature } from './features';
 import type { CapturedError } from './reporting';
 
 export interface ProjectIssue {
@@ -51,8 +52,20 @@ export function scanProject(project: Ga1aProject): ProjectIssue[] {
     else if (seenIds.has(o.id)) issues.push({ severity: 'error', code: 'duplicate-object-id', message: `Duplicate object id “${o.id}” (${o.name || 'unnamed'}).`, objectId: o.id });
     seenIds.add(o.id);
 
-    if (!PRIMITIVE_KINDS.includes(o.kind)) {
+    if (!PRIMITIVE_KINDS.includes(o.kind) && o.kind !== 'feature') {
       issues.push({ severity: 'error', code: 'unknown-kind', message: `“${o.name || o.id}” has unknown kind “${String(o.kind)}”.`, objectId: o.id });
+    }
+    if (o.kind === 'feature') {
+      if (!o.feature) {
+        issues.push({ severity: 'error', code: 'feature-missing-spec', message: `“${o.name || o.id}” is a feature object without a parametric spec.`, objectId: o.id });
+      } else {
+        try {
+          const v = validateFeature(o.feature);
+          if (!v.ok) issues.push({ severity: 'error', code: 'feature-invalid', message: `“${o.name || o.id}” feature solid failed topology validation: ${v.issues.join(' ')}`, objectId: o.id });
+        } catch (e) {
+          issues.push({ severity: 'error', code: 'feature-build-failed', message: `“${o.name || o.id}” feature spec cannot be tessellated: ${(e as Error).message}`, objectId: o.id });
+        }
+      }
     }
     if (!o.name?.trim()) issues.push({ severity: 'warning', code: 'empty-name', message: `Object ${o.id} (${o.kind}) has no name.`, objectId: o.id });
 
@@ -152,9 +165,20 @@ export function repairProject(input: Ga1aProject): RepairResult {
       usedIds.add(o.id);
     }
 
-    if (!PRIMITIVE_KINDS.includes(o.kind)) {
+    if (!PRIMITIVE_KINDS.includes(o.kind) && o.kind !== 'feature') {
       fixes.push(`Changed “${label}” from unknown kind “${String(o.kind)}” to box (geometry preserved approximately — review it).`);
       o.kind = 'box';
+    }
+    if (o.kind === 'feature') {
+      let broken = !o.feature;
+      if (o.feature) {
+        try { broken = !validateFeature(o.feature).ok; } catch { broken = true; }
+      }
+      if (broken) {
+        fixes.push(`Removed the broken parametric feature from “${label}” and fell back to a box of its bounding size (review the shape).`);
+        delete o.feature;
+        o.kind = 'box';
+      }
     }
     if (!o.name?.trim()) {
       o.name = `Untitled ${o.kind}`;

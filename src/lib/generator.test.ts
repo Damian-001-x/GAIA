@@ -60,17 +60,20 @@ describe('auto-completion', () => {
   it('completes a bare box as a vehicle with wheels reaching the ground', () => {
     const body = makeObject('box', { name: 'Body shell', position: [0, 1, 0], size: [4.4, 1, 1.9], color: '#38bdf8' });
     const { objects, reasons } = completeSelectedAs(body, 'vehicle');
-    expect(objects.length).toBeGreaterThanOrEqual(8);
+    // lofted cabin (incl. roof surface) + 4 wheels + 2 bumpers
+    expect(objects.length).toBeGreaterThanOrEqual(7);
     expect(reasons.join(' ')).toMatch(/vehicle/i);
-    const wheels = objects.filter((o) => o.kind === 'cylinder');
+    const wheels = objects.filter((o) => /wheel/i.test(o.name));
     expect(wheels.length).toBeGreaterThanOrEqual(4);
-    expect(Math.min(...wheels.map((o) => o.position[1] - o.size[1] / 2))).toBeGreaterThanOrEqual(-0.01);
+    expect(wheels.every((o) => o.kind === 'feature' && o.feature?.type === 'revolution')).toBe(true);
+    expect(Math.min(...wheels.map((o) => o.position[1] - halfHeight(o)))).toBeGreaterThanOrEqual(-0.01);
   });
   it('completes a box as a building with foundation below and roof above', () => {
     const block = makeObject('box', { name: 'Block', position: [0, 2, 0], size: [5, 3, 4] });
     const { objects } = completeSelectedAs(block, 'building');
     const foundation = objects.find((o) => o.name.includes('foundation'));
-    const roof = objects.find((o) => o.kind === 'cone');
+    const roof = objects.find((o) => /roof/i.test(o.name));
+    expect(roof?.kind).toBe('feature');
     expect(foundation).toBeDefined();
     expect(roof).toBeDefined();
     expect(roof!.position[1]).toBeGreaterThan(block.position[1]);
@@ -78,7 +81,7 @@ describe('auto-completion', () => {
   it('scene completion adds a ground slab to a bare floating object', () => {
     const floater = makeObject('sphere', { name: 'Orb', position: [0, 3, 0], size: [1.5, 1.5, 1.5] });
     const { objects, reasons } = planSceneCompletion([floater]);
-    expect(objects.some((o) => o.kind === 'plane')).toBe(true);
+    expect(objects.some((o) => /ground slab/i.test(o.name))).toBe(true);
     expect(reasons.join(' ')).toMatch(/ground/i);
   });
   it('scene completion does not duplicate a roof on a generated house', () => {
@@ -104,3 +107,41 @@ describe('auto-completion', () => {
   });
 });
 
+
+describe('feature-first generation (primitive-dependent modelling eliminated)', () => {
+  it.each(GENERATORS.map((g) => g.id))('%s is feature-driven and every feature solid validates watertight', (id) => {
+    const gen = GENERATORS.find((g) => g.id === id)!;
+    const { objects, validation } = generateModel(id, { seed: 'feature-check', param: gen.param.def });
+    expect(objects.some((o) => o.kind === 'feature')).toBe(true);
+    expect(validation).toEqual([]);
+  });
+
+  it('aircraft fuselage is a loft; rocket body is one revolution (no cone stack)', () => {
+    const ac = generateModel('aircraft', { seed: 'a', param: 7.5 });
+    const fus = ac.objects.find((o) => /fuselage/i.test(o.name));
+    expect(fus?.feature?.type).toBe('loft');
+    const wing = ac.objects.find((o) => /main wing/i.test(o.name));
+    expect(wing?.feature?.type).toBe('sweep');
+
+    const rk = generateModel('rocket', { seed: 'r', param: 7 });
+    const body = rk.objects.find((o) => /stage body/i.test(o.name));
+    expect(body?.feature?.type).toBe('revolution');
+    expect(rk.objects.some((o) => o.kind === 'cone')).toBe(false);
+    expect(rk.objects.some((o) => /ogive/i.test(o.name))).toBe(true);
+  });
+
+  it('house walls are one annular extrusion; car wheels are revolved profiles', () => {
+    const house = generateModel('house', { seed: 'h', param: 2 });
+    const walls = house.objects.find((o) => /wall shell/i.test(o.name));
+    expect(walls?.feature?.type).toBe('extrude');
+    if (walls?.feature?.type === 'extrude') expect(walls.feature.inner).toBeDefined();
+
+    const car = generateModel('car', { seed: 'c', param: 4.4 });
+    const body = car.objects.find((o) => /body shell/i.test(o.name));
+    expect(body?.feature?.type).toBe('loft');
+    const wheels = car.objects.filter((o) => /wheel/i.test(o.name));
+    expect(wheels.length).toBeGreaterThanOrEqual(4);
+    expect(wheels.every((o) => o.feature?.type === 'revolution')).toBe(true);
+    expect(car.objects.some((o) => o.kind === 'cylinder' || o.kind === 'box')).toBe(false);
+  });
+});

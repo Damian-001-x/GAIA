@@ -5,7 +5,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type { EnvId, SceneObject, Vec3 } from '../lib/domain';
 import { dimensions, environmentById } from '../lib/domain';
 import { createRng } from '../lib/generator';
-import { primitiveGeometry } from '../lib/geometry3d';
+import { effectiveScale, objectGeometry } from '../lib/geometry3d';
 import { profileForObject, type MaterialProfile } from '../lib/materials';
 import { canPerform } from '../lib/collab';
 
@@ -417,7 +417,15 @@ export default function Viewport3D({ objects, selectedId, selectedIds, showGrid,
     const detail = objects.length > 250 ? 10 : 28; // LOD for large scenes (§12)
     for (const o of objects) {
       seen.add(o.id);
-      const signature = `${o.kind}:${detail}:${o.size.map((n) => n.toFixed(4)).join(',')}`;
+      // Feature solids rebuild when their spec changes; primitives when size changes.
+      let featureSig = '';
+      if (o.feature) {
+        const json = JSON.stringify(o.feature);
+        let h = 5381;
+        for (let i = 0; i < json.length; i += 1) h = ((h << 5) + h + json.charCodeAt(i)) >>> 0;
+        featureSig = `#${json.length}.${h.toString(36)}`;
+      }
+      const signature = `${o.kind}:${detail}:${o.size.map((n) => n.toFixed(4)).join(',')}${featureSig}`;
       let mesh = meshes.get(o.id);
       if (!mesh || signatures.get(o.id) !== signature) {
         if (mesh) {
@@ -427,7 +435,7 @@ export default function Viewport3D({ objects, selectedId, selectedIds, showGrid,
         }
         const prof0 = profileForObject(o);
         mesh = new THREE.Mesh(
-          primitiveGeometry(o.kind, o.size, detail),
+          objectGeometry(o, detail),
           new THREE.MeshStandardMaterial({
             color: new THREE.Color(o.color),
             roughness: prof0.roughness, metalness: prof0.metalness,
@@ -450,7 +458,7 @@ export default function Viewport3D({ objects, selectedId, selectedIds, showGrid,
         THREE.MathUtils.degToRad(o.rotationDeg[1]),
         THREE.MathUtils.degToRad(o.rotationDeg[2]),
       );
-      mesh.scale.set(...o.scale);
+      mesh.scale.set(...effectiveScale(o));
       mesh.visible = o.visible;
       const mat = mesh.material as THREE.MeshStandardMaterial;
       mat.color.set(o.color);

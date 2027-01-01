@@ -3,7 +3,7 @@ import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { Ga1aProject, PrimitiveKind, SceneObject } from './domain';
 import { dimensions, makeObject } from './domain';
-import { primitiveGeometry } from './geometry3d';
+import { effectiveScale, objectGeometry } from './geometry3d';
 import { profileForObject } from './materials';
 import { annotateObjects } from './realism';
 
@@ -28,7 +28,7 @@ export async function buildGlb(project: Ga1aProject, objects: SceneObject[]): Pr
       transparent: prof.transparent,
       opacity: prof.opacity,
     });
-    const mesh = new THREE.Mesh(primitiveGeometry(o.kind, o.size), mat);
+    const mesh = new THREE.Mesh(objectGeometry(o), mat);
     mesh.name = o.name;
     mesh.position.set(...o.position);
     mesh.rotation.set(
@@ -36,7 +36,7 @@ export async function buildGlb(project: Ga1aProject, objects: SceneObject[]): Pr
       THREE.MathUtils.degToRad(o.rotationDeg[1]),
       THREE.MathUtils.degToRad(o.rotationDeg[2]),
     );
-    mesh.scale.set(...o.scale);
+    mesh.scale.set(...effectiveScale(o));
     scene.add(mesh);
   }
   const exporter = new GLTFExporter();

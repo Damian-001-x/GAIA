@@ -158,3 +158,26 @@ describe('storage accounting + auth checklist', () => {
     expect(isAdminEmail('anyone@example.com')).toBe(true);
   });
 });
+
+describe('feature-solid integrity (B-rep-style validation in admin)', () => {
+  it('accepts a healthy feature object; flags broken ones; repair falls back to a box', () => {
+    const p = fixture();
+    const good = makeObject('feature', {
+      name: 'Body shell', position: [0, 0.5, 0], size: [3, 1, 1.6],
+      feature: { type: 'extrude', segments: 24, profile: [[-1.5, -0.5], [1.5, -0.5], [1.5, 0.5], [-1.5, 0.5]], depth: 1.6 },
+    });
+    p.objects.push(good);
+    expect(scanProject(p).filter((i) => i.severity === 'error' && i.code.startsWith('feature'))).toEqual([]);
+
+    const broken = makeObject('feature', { name: 'Bad feature', position: [5, 0.5, 0], size: [1, 1, 1] });
+    p.objects.push(broken);
+    const codes = scanProject(p).map((i) => i.code);
+    expect(codes).toContain('feature-missing-spec');
+
+    const { project: repaired } = repairProject(p);
+    const fixed = repaired.objects.find((o) => o.id === broken.id);
+    expect(fixed?.kind).toBe('box');
+    expect(fixed?.feature).toBeUndefined();
+    expect(scanProject(repaired).filter((i) => i.severity === 'error')).toEqual([]);
+  });
+});

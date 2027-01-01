@@ -1,6 +1,7 @@
 import type { Ga1aProject, SceneObject, Vec3 } from './domain';
 import { dimensions, halfHeight } from './domain';
 import { isUnassignedMaterial, profileForObject } from './materials';
+import { validateFeature } from './features';
 
 /**
  * Realism system (Universal Realism & Technical Fidelity Prompting Guide).
@@ -140,11 +141,17 @@ export function buildRealismReport(project: Ga1aProject): RealismReport {
   const withRole = vis.filter((o) => inferRole(o) !== 'component').length;
   const roleCoverage = vis.length ? withRole / vis.length : 0;
   const glazings = vis.filter((o) => inferRole(o) === 'opening-window').length;
+  const featureObjects = vis.filter((o) => o.feature);
+  let featureValid = 0;
+  for (const o of featureObjects) {
+    try { if (o.feature && validateFeature(o.feature).ok) featureValid += 1; } catch { /* counted below as invalid */ }
+  }
+  const featureNote = featureObjects.length ? ` ${featureValid}/${featureObjects.length} parametric feature solid(s) watertight-validated (Admin console rescans on demand).` : '';
 
   // Guide §1 hierarchy — honest statuses, never "validated" without evidence.
   const hierarchy = [
     { key: 'visual', label: 'Visual realism', status: 'Available', detail: 'Real-time PBR viewport + PNG render; texel textures are procedural estimates.' },
-    { key: 'geometric', label: 'Geometric realism', status: intersections.length ? `${intersections.length} clash(es) to review` : 'No AABB clashes found', detail: 'Checks use unrotated bounding boxes — yaw-ignored, review visually.' },
+    { key: 'geometric', label: 'Geometric realism', status: intersections.length ? `${intersections.length} clash(es) to review` : 'No AABB clashes found', detail: `Checks use unrotated bounding boxes — yaw-ignored, review visually.${featureNote}` },
     { key: 'physical', label: 'Physical realism', status: floating.length ? `${floating.length} floating item(s)` : 'All grounded/supported', detail: 'Gravity/contact sanity only — not a dynamics solver.' },
     { key: 'functional', label: 'Functional realism', status: `${Math.round(roleCoverage * 100)}% components have a recognised purpose`, detail: 'Roles inferred from names; assign explicit roles in Properties for the rest.' },
     { key: 'engineering', label: 'Engineering realism', status: 'Requires review', detail: 'No validated solver ships in GA1A. Estimators are labelled Calculated/Estimated with stated assumptions.' },

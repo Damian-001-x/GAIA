@@ -9,6 +9,7 @@ Companion to the product spec (`docs/product-spec.md`, §7–8, §18).
 | Domain model | `src/lib/domain.ts` | Project/scene-object types, templates, unit conversion, validation. No React, no Three.js. |
 | Operations/store | `src/lib/store.ts` | All mutations go through typed store actions (see operation map). Undo snapshots, checkpoints, debounced autosave. |
 | Tessellation | `src/lib/geometry3d.ts` | The single mapping from primitive kind+size → display mesh. Shared by viewport **and** STL export, so export ≡ view. |
+| Feature solids | `src/lib/features.ts` | Parametric modelling engine (extrude/revolution/sweep/loft + profile generators + topology validation). All generator output is feature-based; `geometry3d.objectGeometry()` tessellates specs identically for view and STL/OBJ/GLB export (ADR-0004). |
 | Renderer | `src/components/Viewport3D.tsx` | Three.js scene, camera, picking, drag-move. Reads the model; never owns it. |
 | Drawing/export | `src/components/PlanDrawing.tsx`, `src/lib/exporters.ts` | Projections + `.ga1a`/STL/SVG generation from the live model. |
 | Assistant | `src/lib/assistant.ts` | Text → inspectable `Proposal` → existing store operations. Confirm-before-apply. |

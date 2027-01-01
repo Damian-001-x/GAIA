@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import type { PrimitiveKind, SceneObject, Vec3 } from './domain';
+import { buildFeatureMesh, meshBounds } from './features';
 
 /**
  * Display-mesh tessellation — the ONLY place primitive semantics become
@@ -24,6 +25,7 @@ export function primitiveGeometry(kind: PrimitiveKind, size: Vec3, segments = 28
     case 'cone': return new THREE.ConeGeometry(a / 2, b, seg);
     // A "plane" displays/exports as a thin slab so it has a real footprint + volume.
     case 'plane': return new THREE.BoxGeometry(a, Math.max(0.03, b), c);
+    case 'feature': return new THREE.BoxGeometry(a, b, c); // never used directly — objectGeometry dispatches features
     case 'torus': {
       const tube = Math.max(0.02, b / 2);
       const ring = Math.max(0.02, a / 2 - tube);
@@ -32,6 +34,39 @@ export function primitiveGeometry(kind: PrimitiveKind, size: Vec3, segments = 28
       return g;
     }
   }
+}
+
+/**
+ * Display/export geometry for any object: parametric feature solids come
+ * from the feature engine; primitives use the kernel tessellation. This is
+ * the single dispatch the viewport and every exporter share, so what you
+ * see is what exports.
+ */
+export function objectGeometry(o: SceneObject, segments = 28): THREE.BufferGeometry {
+  if (o.kind === 'feature' && o.feature) {
+    const mesh = buildFeatureMesh(o.feature);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(mesh.positions, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(mesh.normals, 3));
+    geo.setIndex(mesh.indices);
+    geo.computeBoundingBox();
+    geo.computeBoundingSphere();
+    return geo;
+  }
+  return primitiveGeometry(o.kind, o.size, segments);
+}
+
+/**
+ * Effective mesh scale: `scale` for primitives; for feature solids the mesh
+ * is generated at spec size, so `size` acts as a stretch ratio over the
+ * spec bounds (editing size in Properties stretches the profile).
+ */
+export function effectiveScale(o: SceneObject): Vec3 {
+  if (o.kind === 'feature' && o.feature) {
+    const b = meshBounds(buildFeatureMesh(o.feature).positions);
+    return [0, 1, 2].map((i) => (o.scale[i] * o.size[i]) / Math.max(1e-6, b.size[i])) as Vec3;
+  }
+  return o.scale;
 }
 
 export function objectMatrix(o: SceneObject): THREE.Matrix4 {
@@ -45,6 +80,6 @@ export function objectMatrix(o: SceneObject): THREE.Matrix4 {
   return new THREE.Matrix4().compose(
     new THREE.Vector3(...o.position),
     q,
-    new THREE.Vector3(...o.scale),
+    new THREE.Vector3(...effectiveScale(o)),
   );
 }
