@@ -64,13 +64,16 @@ Accounts and cloud sync are **implemented in the app** (`src/lib/cloud.ts`):
 email/password + Google sign-in, password reset, per-account project sync
 (last-write-wins merge by `updatedAt`, tombstoned deletes, checkpoint
 backups in `ga1a_revisions`), and a branded landing + loading experience.
-Provisioning the dedicated Supabase project is currently blocked by
-Supabase's free-plan limit (2 active projects per member — the org's slots
-are taken by unrelated projects). To switch it on:
+Provisioning is blocked on two owner-side items: Supabase's free-plan limit
+(2 active projects per member — the org's slots are taken by unrelated
+projects) and the fact that restoring a paused project is a
+dashboard-only action (the Management API returns 403 for it). The agreed
+path is to restore the inactive **X-01** project in the Supabase dashboard
+and use it as GA1A's backend. To switch it on:
 
-1. Free a slot (pause/delete an inactive free project, or upgrade), then in
-   Supabase (org *Damian's Org*) create a project named **`ga1a`**
-   (region suggestion: `eu-west-1`).
+1. Free a slot: restore the inactive **X-01** project in the dashboard
+   (Projects → X-01 → Restore), or pause/delete another free project — then
+   a project named **`ga1a`** in `eu-west-1` can be created if needed.
 2. Apply both migrations in order:
    [`20270101000000_ga1a_core.sql`](supabase/migrations/20270101000000_ga1a_core.sql)
    then [`20270102000000_ga1a_cloud_local_id.sql`](supabase/migrations/20270102000000_ga1a_cloud_local_id.sql)
