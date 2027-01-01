@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle, Box, Car, Copy, Cpu, Factory, FileJson, FolderOpen, Home, Landmark, Package, Pin,
-  Plane, Plus, Sparkles, Trash2, Building2, Wrench, Download,
+  Plane, Plus, Sparkles, Trash2, Building2, Wrench, Download, Shield,
 } from 'lucide-react';
 import type { EnvId, Ga1aProject, StudioId, UnitSystem } from '../lib/domain';
 import { ENVIRONMENTS, STUDIOS, dimensions, studioById } from '../lib/domain';
@@ -127,6 +127,7 @@ export default function Dashboard() {
           <button className="btn ghost" onClick={() => { window.location.hash = '#/'; }} title="Home page"><Home size={16} /> Home</button>
           <UserChip />
           <button className="btn ghost" onClick={() => fileRef.current?.click()} title="Import .ga1a project, .glb/.gltf model or .dxf drawing (validated, summarised)"><FileJson size={16} /> Import</button>
+          <button className="btn ghost" onClick={() => { window.location.hash = '#/admin'; }} title="Admin console — management, repairs & maintenance"><Shield size={16} /> Admin</button>
           <input ref={fileRef} type="file" accept=".ga1a,.json,.glb,.gltf,.dxf" hidden onChange={(e) => { void onImport(e.target.files?.[0]); e.target.value = ''; }} />
         </div>
       </header>

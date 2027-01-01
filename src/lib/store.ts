@@ -12,8 +12,8 @@ import { joinProjectPresence, type PresenceHandle } from './cloud';
 import type { Proposal } from './assistant';
 import {
   deleteCloudProject, fetchCloudProjects, getSessionUser, insertCheckpointRevision, mergeProjectLists,
-  onAuthChange, sendPasswordReset, signInWithEmail, signInWithGoogle,
-  signOutUser, signUpWithEmail, upsertCloudProject, type AuthResult, type CloudUser,
+  onAuthChange, onPasswordRecovery, sendPasswordReset, signInWithEmail, signInWithGoogle,
+  signOutUser, signUpWithEmail, updatePassword, upsertCloudProject, type AuthResult, type CloudUser,
 } from './cloud';
 import { isSupabaseConfigured } from './supabase';
 
@@ -26,6 +26,7 @@ const dirtyCloudIds = new Set<string>();
 const deletedCloudIds = new Set<string>();
 let initPromise: Promise<void> | null = null;
 let authUnsubscribe: (() => void) | null = null;
+let recoveryUnsubscribe: (() => void) | null = null;
 
 export interface LogEntry { id: string; at: string; text: string; tone: 'info' | 'success' | 'warn' | 'error' }
 
@@ -92,6 +93,8 @@ interface Ga1aState {
   peers: PresencePeer[];
   /** Measure tool: next viewport clicks define a measurement. */
   measureMode: boolean;
+  /** True between landing from a password-reset email and setting a new password. */
+  passwordRecovery: boolean;
 
   init: () => Promise<void>;
   setAuthOpen: (v: boolean) => void;
@@ -99,6 +102,8 @@ interface Ga1aState {
   signUpUser: (email: string, password: string) => Promise<AuthResult>;
   signInGoogleUser: () => Promise<AuthResult>;
   resetPasswordUser: (email: string) => Promise<AuthResult>;
+  setNewPassword: (password: string) => Promise<AuthResult>;
+  clearPasswordRecovery: () => void;
   signOut: () => Promise<void>;
   syncNow: () => Promise<void>;
   requestScreenshot: () => void;
@@ -355,6 +360,7 @@ export const useGa1a = create<Ga1aState>((set, get) => {
     locale: 'en',
     peers: [],
     measureMode: false,
+    passwordRecovery: false,
 
     init: () => {
       if (initPromise) return initPromise;
@@ -392,6 +398,10 @@ export const useGa1a = create<Ga1aState>((set, get) => {
             if (existing) handleAuthUser(existing);
             else set({ user: null, authReady: true, cloudStatus: 'signed-out' });
             authUnsubscribe ??= onAuthChange(handleAuthUser);
+            recoveryUnsubscribe ??= onPasswordRecovery(() => {
+              set({ passwordRecovery: true, authOpen: true });
+              get().logMsg('Password reset link opened — set a new password to finish.', 'info');
+            });
             get().logMsg('Cloud sign-in is available — your projects sync to your account when you sign in.', 'info');
           } catch {
             set({ authReady: true, cloudStatus: 'signed-out' });
@@ -972,6 +982,15 @@ export const useGa1a = create<Ga1aState>((set, get) => {
     signUpUser: async (email, password) => signUpWithEmail(email, password),
     signInGoogleUser: async () => signInWithGoogle(),
     resetPasswordUser: async (email) => sendPasswordReset(email),
+    setNewPassword: async (password) => {
+      const res = await updatePassword(password);
+      if (!res.error) {
+        set({ passwordRecovery: false });
+        get().logMsg('Password updated successfully.', 'success');
+      }
+      return res;
+    },
+    clearPasswordRecovery: () => set({ passwordRecovery: false }),
     signOut: async () => {
       await signOutUser();
       set({ user: null, cloudStatus: isSupabaseConfigured ? 'signed-out' : 'not-configured' });

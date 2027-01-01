@@ -82,6 +82,32 @@ export async function sendPasswordReset(email: string): Promise<AuthResult> {
   return { error: error ? friendlyAuthError(error.message) : null, notice: error ? undefined : 'Password reset email sent — check your inbox.' };
 }
 
+export async function updatePassword(newPassword: string): Promise<AuthResult> {
+  const sb = getSupabaseClient();
+  if (!sb) return { error: 'Cloud accounts are not configured in this build.' };
+  const { error } = await sb.auth.updateUser({ password: newPassword });
+  return {
+    error: error ? friendlyAuthError(error.message) : null,
+    notice: error ? undefined : 'Password updated — you are signed in with your new password.',
+  };
+}
+
+/**
+ * Subscribe to the PASSWORD_RECOVERY auth event (fires when a user lands
+ * from a "reset password" email link and a recovery session is established).
+ * Returns an unsubscribe function. The store flips `passwordRecovery` so the
+ * auth panel can show a "set new password" form instead of stranding the
+ * user signed-in-but-unable-to-change-password.
+ */
+export function onPasswordRecovery(cb: () => void): () => void {
+  const sb = getSupabaseClient();
+  if (!sb) return () => undefined;
+  const { data } = sb.auth.onAuthStateChange((event) => {
+    if (event === 'PASSWORD_RECOVERY') cb();
+  });
+  return () => data.subscription.unsubscribe();
+}
+
 export async function signOutUser(): Promise<void> {
   const sb = getSupabaseClient();
   if (!sb) return;
@@ -95,6 +121,9 @@ function friendlyAuthError(message: string): string {
   if (m.includes('user already registered')) return 'That email already has an account — sign in instead.';
   if (m.includes('password should be')) return 'Password is too short — use at least 6 characters.';
   if (m.includes('failed to fetch') || m.includes('network')) return 'Could not reach the cloud service — check your connection and try again.';
+  if (m.includes('provider is not enabled') || m.includes('unsupported provider') || m.includes('oauth')) return 'Google sign-in is not enabled on this cloud project yet — please use email and password.';
+  if (m.includes('rate limit') || m.includes('too many')) return 'Too many attempts or emails sent recently — wait a few minutes, then try again.';
+  if (m.includes('session not found') || m.includes('not authenticated') || m.includes('no session')) return 'Your reset link has expired — request a new password reset email.';
   return message;
 }
 
