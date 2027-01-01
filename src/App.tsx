@@ -6,6 +6,7 @@ import Studio from './components/Studio';
 import AuthPanel from './components/AuthPanel';
 import { useGa1a } from './lib/store';
 import { getCustomisation } from './lib/domain';
+import { appendError, loadCapturedErrors, normalizeError, saveCapturedErrors } from './lib/reporting';
 
 const studioHash = (id: string) => `#/studio/${encodeURIComponent(id)}`;
 
@@ -58,6 +59,23 @@ export default function App() {
       setHash('#/app');
     }
   }, [activeId, booted]);
+
+  // Local-first error capture (§14.2): log + capped local store, downloadable diagnostics.
+  useEffect(() => {
+    const record = (input: unknown, source: string) => {
+      const entry = normalizeError(input, source);
+      try {
+        const storage = typeof localStorage !== 'undefined' ? localStorage : null;
+        saveCapturedErrors(storage, appendError(loadCapturedErrors(storage), entry));
+      } catch { /* best effort */ }
+      try { useGa1a.getState().logMsg(`Error captured (${source}): ${entry.message}`, 'error'); } catch { /* store not ready */ }
+    };
+    const onError = (e: ErrorEvent) => record(e.error ?? e.message, 'window.error');
+    const onRejection = (e: PromiseRejectionEvent) => record(e.reason, 'unhandledrejection');
+    window.addEventListener('error', onError);
+    window.addEventListener('unhandledrejection', onRejection);
+    return () => { window.removeEventListener('error', onError); window.removeEventListener('unhandledrejection', onRejection); };
+  }, []);
 
   // Warn before losing unsaved work — local saves debounce 350ms, cloud 1.2s.
   useEffect(() => {

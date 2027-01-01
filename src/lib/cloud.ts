@@ -208,4 +208,51 @@ export async function insertCheckpointRevision(
   if (error) throw new Error(error.message);
 }
 
+// ----------------------------------------------------------------- presence
+
+export interface PresenceState { id: string; name: string; role: string; selectedId: string | null; at: number }
+export interface PresenceHandle { update: (state: PresenceState) => void; leave: () => void }
+
+/**
+ * Supabase Realtime presence for one project (ephemeral; nothing persisted).
+ * Returns null when the cloud client is unavailable — callers fall back to
+ * cross-tab BroadcastChannel presence. Best-effort by design: failures leave
+ * presence empty rather than breaking editing.
+ */
+export function joinProjectPresence(
+  projectId: string,
+  initial: PresenceState,
+  onPeers: (peers: PresenceState[]) => void,
+): PresenceHandle | null {
+  const sb = getSupabaseClient();
+  if (!sb) return null;
+  try {
+    const channel = sb.channel(`ga1a-presence-${projectId}`, {
+      config: { presence: { key: initial.id } },
+    });
+    channel.on('presence', { event: 'sync' }, () => {
+      const state = channel.presenceState() as Record<string, unknown[]>;
+      const peers: PresenceState[] = [];
+      for (const entries of Object.values(state)) {
+        for (const raw of entries) {
+          const r = raw as Partial<PresenceState>;
+          if (r && typeof r.id === 'string') {
+            peers.push({ id: r.id, name: typeof r.name === 'string' ? r.name : 'User', role: typeof r.role === 'string' ? r.role : 'viewer', selectedId: typeof r.selectedId === 'string' ? r.selectedId : null, at: typeof r.at === 'number' ? r.at : Date.now() });
+          }
+        }
+      }
+      onPeers(peers);
+    });
+    void channel.subscribe(async (status) => {
+      if (status === 'SUBSCRIBED') { try { await channel.track(initial); } catch { /* presence is best-effort */ } }
+    });
+    return {
+      update: (state) => { void channel.track(state).catch(() => undefined); },
+      leave: () => { void sb.removeChannel(channel).catch(() => undefined); },
+    };
+  } catch {
+    return null;
+  }
+}
+
 export { isSupabaseConfigured };

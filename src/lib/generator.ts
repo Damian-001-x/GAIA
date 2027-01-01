@@ -1,5 +1,6 @@
 import type { PrimitiveKind, SceneObject, Vec3 } from './domain';
 import { dimensions, halfHeight, makeObject } from './domain';
+import { annotateObjects } from './realism';
 
 /**
  * GA1A Design Generator — procedural complete concept models + auto-completion.
@@ -398,10 +399,11 @@ export function generateModel(id: GeneratorId, opts: GenerateOptions): Generated
     position: [at[0] + o.position[0] * scale, o.position[1] * scale, at[1] + o.position[2] * scale] as Vec3,
     size: o.size.map((v) => v * scale) as Vec3,
   }));
+  const annotated = annotateObjects(objects);
   return {
-    objects,
-    summary: `${def.label} — ${objects.length} editable parts · seed “${String(opts.seed)}” · ${pal.name} palette · ×${scale.toFixed(2)}`,
-    parts: objects.map((o) => o.name),
+    objects: annotated,
+    summary: `${def.label} — ${annotated.length} editable parts · seed “${String(opts.seed)}” · ${pal.name} palette · ×${scale.toFixed(2)} · Conceptual (unverified)`,
+    parts: annotated.map((o) => o.name),
   };
 }
 
@@ -486,7 +488,7 @@ export function completeSelectedAs(selected: SceneObject, target: CompleteTarget
       reasons.push('Device completion: lid, front panel, dial and carry handle (object already sits on the ground).');
     }
   }
-  return { objects: out, reasons };
+  return { objects: annotateObjects(out), reasons };
 }
 
 /** Whole-scene auto-completion: explainable rules over the current model. */
@@ -562,5 +564,5 @@ export function planSceneCompletion(objects: SceneObject[]): { objects: SceneObj
   }
 
   if (!reasons.length) reasons.push('Scene already looks complete: ground present, nothing floating, no obvious missing roof/wheels/wing detected.');
-  return { objects: out, reasons };
+  return { objects: annotateObjects(out), reasons };
 }

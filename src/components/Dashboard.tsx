@@ -1,13 +1,19 @@
 import { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle, Box, Car, Copy, Cpu, Factory, FileJson, FolderOpen, Home, Landmark, Package, Pin,
-  Plane, Plus, Sparkles, Trash2, Building2, Wrench,
+  Plane, Plus, Sparkles, Trash2, Building2, Wrench, Download,
 } from 'lucide-react';
 import type { EnvId, Ga1aProject, StudioId, UnitSystem } from '../lib/domain';
 import { ENVIRONMENTS, STUDIOS, dimensions, studioById } from '../lib/domain';
 import { savePillLabel, useGa1a } from '../lib/store';
 import { UserChip } from './AuthPanel';
 import { isSupabaseConfigured } from '../lib/supabase';
+import { createProject } from '../lib/domain';
+import { parseGlb, GLB_MAX_BYTES } from '../lib/gltf';
+import { parseDxf } from '../lib/cadFormats';
+import { formatDiagnostics, loadCapturedErrors } from '../lib/reporting';
+import { downloadFile } from '../lib/exporters';
+import { t as translate } from '../lib/i18n';
 
 const STUDIO_ICONS: Record<StudioId, typeof Box> = {
   core: Box, architecture: Building2, mechanical: Wrench, product: Package,
@@ -54,6 +60,7 @@ export default function Dashboard() {
   const cloudStatus = useGa1a((s) => s.cloudStatus);
   const lastSyncedAt = useGa1a((s) => s.lastSyncedAt);
   const user = useGa1a((s) => s.user);
+  const locale = useGa1a((s) => s.locale);
   const { createNewProject, openProject, deleteProject, duplicateProject, togglePin, importProjectData } = useGa1a.getState();
 
   const [name, setName] = useState('Harbour workshop concept');
@@ -81,8 +88,30 @@ export default function Dashboard() {
 
   const onImport = async (file: File | undefined) => {
     if (!file) return;
-    const text = await file.text();
-    importProjectData(text, file.name);
+    const st = useGa1a.getState();
+    const lower = file.name.toLowerCase();
+    try {
+      if (lower.endsWith('.glb') || lower.endsWith('.gltf')) {
+        if (file.size > GLB_MAX_BYTES) { st.logMsg(`Import failed (${file.name}): exceeds the 25 MB glTF safety limit.`, 'error'); return; }
+        const data = lower.endsWith('.glb') ? await file.arrayBuffer() : await file.text();
+        const result = await parseGlb(data, file.name);
+        const project = createProject(file.name.replace(/\.(glb|gltf)$/i, ''), 'core', 'blank', 'metric', 'studio');
+        const imported = { ...project, objects: [...project.objects, ...result.objects] };
+        st.importProjectData(JSON.stringify(imported), file.name);
+        result.summary.forEach((line) => st.logMsg(line, 'info'));
+      } else if (lower.endsWith('.dxf')) {
+        if (file.size > 10 * 1024 * 1024) { st.logMsg(`Import failed (${file.name}): exceeds the 10 MB safety limit.`, 'error'); return; }
+        const result = parseDxf(await file.text());
+        const project = createProject(file.name.replace(/\.dxf$/i, ''), 'core', 'blank', 'metric', 'studio');
+        const withSketches = { ...project, sketches: result.sketches };
+        st.importProjectData(JSON.stringify(withSketches), file.name);
+        result.summary.forEach((line) => st.logMsg(line, 'info'));
+      } else {
+        importProjectData(await file.text(), file.name);
+      }
+    } catch (e) {
+      st.logMsg(`Import failed (${file.name}): ${(e as Error).message}`, 'error');
+    }
   };
 
   return (
@@ -97,8 +126,8 @@ export default function Dashboard() {
           </span>
           <button className="btn ghost" onClick={() => { window.location.hash = '#/'; }} title="Home page"><Home size={16} /> Home</button>
           <UserChip />
-          <button className="btn ghost" onClick={() => fileRef.current?.click()}><FileJson size={16} /> Import .ga1a</button>
-          <input ref={fileRef} type="file" accept=".ga1a,.json,application/json" hidden onChange={(e) => { void onImport(e.target.files?.[0]); e.target.value = ''; }} />
+          <button className="btn ghost" onClick={() => fileRef.current?.click()} title="Import .ga1a project, .glb/.gltf model or .dxf drawing (validated, summarised)"><FileJson size={16} /> Import</button>
+          <input ref={fileRef} type="file" accept=".ga1a,.json,.glb,.gltf,.dxf" hidden onChange={(e) => { void onImport(e.target.files?.[0]); e.target.value = ''; }} />
         </div>
       </header>
 
@@ -115,7 +144,7 @@ export default function Dashboard() {
             <span><strong>{projects.length}</strong> projects</span>
             <span><strong>{totalObjects}</strong> objects</span>
             <span><strong>{STUDIOS.length}</strong> studios</span>
-            <span><strong>3</strong> working exports · JSON / STL / SVG</span>
+            <span><strong>10+</strong> exports · JSON · STL · GLB · DXF · STEP · 3MF · IFC · PDF · SVG · OBJ</span>
           </div>
         </div>
 
@@ -158,7 +187,7 @@ export default function Dashboard() {
       <section className="section">
         <div className="section-head">
           <h2>Your projects</h2>
-          <input className="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search projects…" aria-label="Search projects" />
+          <input className="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={translate("searchProjects", locale)} aria-label="Search projects" />
         </div>
         {!sorted.length && (
           <div className="empty-state">
@@ -212,7 +241,7 @@ export default function Dashboard() {
                 <SIcon size={22} style={{ color: s.accent }} />
                 <strong>{s.name}</strong>
                 <span>{s.tagline}</span>
-                <em>{s.id === 'core' ? 'Available now — full workspace' : 'Concept template available · specialist tools on roadmap'}</em>
+                <em>{s.id === 'core' ? 'Full shared workspace' : 'Template + specialist concept tools'}</em>
               </button>
             );
           })}
@@ -229,10 +258,12 @@ export default function Dashboard() {
         <div className="panel-card warn-card">
           <h2><AlertTriangle size={18} /> Honest boundaries</h2>
           <ul className="boundaries">
-            <li>Display meshes, not a certified CAD kernel — STEP/B-rep is a later geometry-service milestone.</li>
-            <li>Concept templates (house, car, aircraft…) are starting shapes, never build- or flight-ready designs.</li>
+            <li>Display meshes, not a certified CAD kernel — STEP export is faceted tessellation; precise B-rep is ADR-0002's geometry-service milestone.</li>
+            <li>Concept tools/templates (houses, vehicles, aircraft…) are starting shapes, never build- or flight-ready designs.</li>
             <li>Cloud sync is per-account and last-write-wins per project — an offline copy always remains on each device.</li>
+            <li>Estimates (mass, deflection, loads) carry stated assumptions and confidence labels — qualified review required.</li>
           </ul>
+          <button className="btn ghost small" onClick={() => { downloadFile('ga1a-diagnostics.json', formatDiagnostics({ userAgent: navigator.userAgent, locale, cloudStatus, projectCount: projects.length, log, errors: loadCapturedErrors(typeof localStorage !== 'undefined' ? localStorage : null) }), 'application/json'); useGa1a.getState().logMsg('Diagnostics bundle downloaded (review before sharing).', 'success'); }}><Download size={14} /> Download diagnostics</button>
         </div>
       </section>
 

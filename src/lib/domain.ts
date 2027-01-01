@@ -38,6 +38,48 @@ export function environmentById(id?: string): EnvironmentMeta {
   return ENVIRONMENTS.find((e) => e.id === id) ?? ENVIRONMENTS[0];
 }
 
+/** Evidence labels (Realism Guide §16.3). Every derived number in GA1A carries
+ *  one of these — concept geometry is never silently presented as verified. */
+export type Confidence = 'verified' | 'calculated' | 'estimated' | 'conceptual' | 'unknown' | 'requires-review';
+
+export const CONFIDENCE_LABELS: Record<Confidence, string> = {
+  verified: 'Verified', calculated: 'Calculated', estimated: 'Estimated',
+  conceptual: 'Conceptual', unknown: 'Unknown', 'requires-review': 'Requires review',
+};
+
+/** 2D sketch entities (§14.2 Geometry / Mechanical+Electrical studios). Points
+ *  are plan coordinates in metres: {x, z}; `y` is the optional elevation for
+ *  vertical runs (schematic boards, pipework). */
+export type SketchKind = 'point' | 'line' | 'rectangle' | 'circle' | 'symbol';
+export interface SketchPoint { x: number; z: number }
+export interface SketchConstraint { id: string; type: 'horizontal' | 'vertical' | 'coincident' | 'parallel' | 'perpendicular' | 'dimension' | 'note'; label: string; targetId?: string }
+export interface SketchEntity {
+  id: string; kind: SketchKind; name: string; layer: string;
+  visible: boolean; locked: boolean; color: string;
+  points: SketchPoint[]; radius?: number;
+  /** Electrical symbol type when kind==='symbol' (battery, motor, …). */
+  symbol?: string;
+  /** Net label for wires (sketch lines joining symbols) and symbols. */
+  net?: string; role?: string;
+  constraints: SketchConstraint[];
+}
+
+/** Project comment anchored to an object (§10.4 collaboration, local-first). */
+export interface ProjectComment {
+  id: string; objectId: string | null; author: string; body: string;
+  resolved: boolean; createdAt: string;
+}
+
+/** Named building level / datum elevation (Architecture studio). */
+export interface ProjectLevel { id: string; name: string; elevation: number }
+
+/** A saved click-to-click measurement between two world points (metres). */
+export interface ProjectMeasurement { id: string; label: string; a: Vec3; b: Vec3; createdAt: string }
+
+/** A share link with an access role (§10.4). Roles gate editing in the store. */
+export type AccessRole = 'owner' | 'editor' | 'reviewer' | 'viewer';
+export interface ShareLink { id: string; role: Exclude<AccessRole, 'owner'>; label: string; createdAt: string }
+
 
 export interface SceneObject {
   id: string;
@@ -61,6 +103,17 @@ export interface SceneObject {
    * cylinder/cone: [diameter, height, diameter] · torus: [outer Ø, tube Ø, outer Ø]
    */
   size: Vec3;
+  /** Group membership (§14.2 group/ungroup) — objects keep world transforms. */
+  groupId?: string;
+  /** Functional role within its system (wall, wheel, governing body…), used by
+   *  schedules, realism checks and studio tools. Free-form, trimmed. */
+  role?: string;
+  /** Evidence label for this object/claim (Realism Guide §16.3). */
+  confidence?: Confidence;
+  /** Explicit material profile id (see lib/materials); derived from `material` when absent. */
+  materialProfile?: string;
+  /** Design-intent note: purpose, assumptions, unresolved questions. */
+  notes?: string;
 }
 
 /** Full-system customisation, stored inside the project file so a shared
@@ -116,11 +169,23 @@ export interface Ga1aProject {
   updatedAt: string;
   objects: SceneObject[];
   /** Named checkpoints (spec §10.3) — label + full object snapshot. */
-  checkpoints: { id: string; label: string; at: string; objects: SceneObject[] }[];
+  checkpoints: { id: string; label: string; at: string; objects: SceneObject[]; message?: string; author?: string }[];
   /** Visualisation environment; additive optional field (schema stays v1). */
   environment?: EnvId;
   /** Full-system customisation; additive optional field (schema stays v1). */
   customisation?: ProjectCustomisation;
+  /** 2D sketch layer: drafting entities, schematic symbols/wires. */
+  sketches?: SketchEntity[];
+  /** Collaboration comments (sync with the project document, §10.4). */
+  comments?: ProjectComment[];
+  /** Named levels/datums for architecture + elevation-based placement. */
+  levels?: ProjectLevel[];
+  /** Saved measurements between world points. */
+  measurements?: ProjectMeasurement[];
+  /** Share links + roles (§10.4). */
+  sharing?: ShareLink[];
+  /** Owning account id when known (cloud rows also enforce owner via RLS). */
+  ownerId?: string;
 }
 
 export const PRIMITIVE_KINDS: PrimitiveKind[] = ['box', 'sphere', 'cylinder', 'cone', 'plane', 'torus'];
@@ -184,8 +249,13 @@ export function makeObject(
     layer: overrides.layer ?? 'Layer 1',
     color: overrides.color ?? '#38bdf8',
     material: overrides.material ?? 'Concept material — unassigned',
-    visible: true,
-    locked: false,
+    visible: overrides.visible ?? true,
+    locked: overrides.locked ?? false,
+    ...(overrides.groupId ? { groupId: overrides.groupId } : {}),
+    ...(overrides.role ? { role: overrides.role } : {}),
+    ...(overrides.confidence ? { confidence: overrides.confidence } : {}),
+    ...(overrides.materialProfile ? { materialProfile: overrides.materialProfile } : {}),
+    ...(overrides.notes ? { notes: overrides.notes } : {}),
     position: overrides.position ?? [0, 0.5, 0],
     rotationDeg: overrides.rotationDeg ?? [0, 0, 0],
     scale: overrides.scale ?? [1, 1, 1],
@@ -352,6 +422,11 @@ export function createProject(name: string, studio: StudioId, template: Template
     checkpoints: [],
     environment,
     customisation: { ...DEFAULT_CUSTOMISATION },
+    sketches: [],
+    comments: [],
+    levels: [{ id: 'level-0', name: 'Level 0 · ground', elevation: 0 }],
+    measurements: [],
+    sharing: [],
   };
 }
 
@@ -368,6 +443,7 @@ export function validateProject(data: unknown): { ok: boolean; errors: string[];
   if (typeof p.id !== 'string' || !p.id) errors.push('Missing project id.');
   if (typeof p.name !== 'string' || !p.name.trim()) errors.push('Missing project name.');
   if (!Array.isArray(p.objects)) errors.push('Project objects must be an array.');
+  else if (p.objects.length > 5000) errors.push(`Object count ${p.objects.length} exceeds the 5000-object safety limit.`);
   else {
     p.objects.forEach((raw, i) => {
       const o = raw as Record<string, unknown>;
@@ -392,11 +468,91 @@ export function validateProject(data: unknown): { ok: boolean; errors: string[];
     rotationDeg: o.rotationDeg ?? [0, 0, 0],
     scale: o.scale ?? [1, 1, 1],
     size: normalizeSize(o.kind, o.size),
+    ...(typeof o.groupId === 'string' && o.groupId ? { groupId: o.groupId } : {}),
+    ...(typeof o.role === 'string' && o.role.trim() ? { role: o.role.trim().slice(0, 80) } : {}),
+    ...(o.confidence && CONFIDENCE_LABELS[o.confidence as Confidence] ? { confidence: o.confidence as Confidence } : {}),
+    ...(typeof o.materialProfile === 'string' && o.materialProfile ? { materialProfile: o.materialProfile } : {}),
+    ...(typeof o.notes === 'string' && o.notes.trim() ? { notes: o.notes.trim().slice(0, 2000) } : {}),
   }));
-  project.checkpoints = Array.isArray(project.checkpoints) ? project.checkpoints : [];
+  project.checkpoints = (Array.isArray(project.checkpoints) ? project.checkpoints : [])
+    .filter((c) => c && typeof c.label === 'string' && Array.isArray(c.objects))
+    .map((c) => ({ id: c.id || createId('chk'), label: c.label, at: c.at || new Date().toISOString(), objects: cloneObjects(c.objects as SceneObject[]), message: typeof c.message === 'string' ? c.message : undefined, author: typeof c.author === 'string' ? c.author : undefined }));
+  project.sketches = normalizeSketches((p as Record<string, unknown>).sketches);
+  project.comments = normalizeComments((p as Record<string, unknown>).comments);
+  project.levels = normalizeLevels((p as Record<string, unknown>).levels);
+  project.measurements = normalizeMeasurements((p as Record<string, unknown>).measurements);
+  project.sharing = normalizeSharing((p as Record<string, unknown>).sharing);
+  if (typeof p.ownerId === 'string' && p.ownerId) project.ownerId = p.ownerId;
   project.environment = environmentById(typeof p.environment === 'string' ? p.environment : undefined).id;
   project.customisation = getCustomisation({ customisation: (p.customisation as Partial<ProjectCustomisation> | undefined) ?? null });
   return { ok: true, errors: [], project };
+}
+
+const SKETCH_KINDS: SketchKind[] = ['point', 'line', 'rectangle', 'circle', 'symbol'];
+export function normalizeSketches(raw: unknown): SketchEntity[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SketchEntity[] = [];
+  for (const r of raw.slice(0, 5000)) {
+    const e = (r ?? {}) as Record<string, unknown>;
+    const kind = SKETCH_KINDS.includes(e.kind as SketchKind) ? (e.kind as SketchKind) : null;
+    const points = (Array.isArray(e.points) ? e.points : [])
+      .filter((pt) => pt && Number.isFinite((pt as SketchPoint).x) && Number.isFinite((pt as SketchPoint).z))
+      .map((pt) => ({ x: (pt as SketchPoint).x, z: (pt as SketchPoint).z }));
+    if (!kind || !points.length) continue;
+    out.push({
+      id: typeof e.id === 'string' && e.id ? e.id : createId('sk'),
+      kind,
+      name: typeof e.name === 'string' && e.name.trim() ? e.name.trim().slice(0, 120) : `${kind} ${out.length + 1}`,
+      layer: typeof e.layer === 'string' && e.layer.trim() ? e.layer.slice(0, 80) : 'Sketch',
+      visible: e.visible !== false,
+      locked: e.locked === true,
+      color: typeof e.color === 'string' && HEX_RE.test(e.color) ? e.color : '#facc15',
+      points,
+      ...(typeof e.radius === 'number' && Number.isFinite(e.radius) && e.radius > 0 ? { radius: Math.min(500, e.radius) } : {}),
+      ...(typeof e.symbol === 'string' && e.symbol ? { symbol: e.symbol.slice(0, 40) } : {}),
+      ...(typeof e.net === 'string' && e.net.trim() ? { net: e.net.trim().slice(0, 60) } : {}),
+      ...(typeof e.role === 'string' && e.role.trim() ? { role: e.role.trim().slice(0, 80) } : {}),
+      constraints: (Array.isArray(e.constraints) ? e.constraints : [])
+        .filter((c) => c && typeof (c as SketchConstraint).type === 'string')
+        .map((c) => { const cc = c as SketchConstraint; return { id: cc.id || createId('cst'), type: cc.type, label: String(cc.label ?? cc.type).slice(0, 160), ...(cc.targetId ? { targetId: cc.targetId } : {}) }; }),
+    });
+  }
+  return out;
+}
+
+export function normalizeComments(raw: unknown): ProjectComment[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, 2000).filter((c) => c && typeof (c as ProjectComment).body === 'string' && (c as ProjectComment).body.trim()).map((c) => {
+    const cm = c as ProjectComment;
+    return { id: cm.id || createId('cm'), objectId: typeof cm.objectId === 'string' ? cm.objectId : null, author: String(cm.author || 'Unknown').slice(0, 120), body: cm.body.slice(0, 2000), resolved: cm.resolved === true, createdAt: cm.createdAt || new Date().toISOString() };
+  });
+}
+
+export function normalizeLevels(raw: unknown): ProjectLevel[] {
+  if (!Array.isArray(raw) || !raw.length) return [{ id: 'level-0', name: 'Level 0 · ground', elevation: 0 }];
+  const out = raw.slice(0, 200).filter((l) => l && Number.isFinite((l as ProjectLevel).elevation)).map((l, i) => { const lv = l as ProjectLevel; return { id: lv.id || createId('lvl'), name: typeof lv.name === 'string' && lv.name.trim() ? lv.name.trim().slice(0, 120) : `Level ${i}`, elevation: lv.elevation }; });
+  return out.length ? out : [{ id: 'level-0', name: 'Level 0 · ground', elevation: 0 }];
+}
+
+export function normalizeMeasurements(raw: unknown): ProjectMeasurement[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, 500).filter((m) => m && isVec3((m as ProjectMeasurement).a) && isVec3((m as ProjectMeasurement).b)).map((m) => { const mm = m as ProjectMeasurement; return { id: mm.id || createId('msr'), label: String(mm.label || 'Measurement').slice(0, 120), a: mm.a, b: mm.b, createdAt: mm.createdAt || new Date().toISOString() }; });
+}
+
+const ACCESS_ROLES: AccessRole[] = ['owner', 'editor', 'reviewer', 'viewer'];
+export function normalizeSharing(raw: unknown): ShareLink[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, 100).filter((l) => l && (ACCESS_ROLES as string[]).includes(String((l as ShareLink).role)) && String((l as ShareLink).role) !== 'owner').map((l) => { const lk = l as ShareLink; return { id: lk.id || createId('shr'), role: lk.role, label: String(lk.label || lk.role).slice(0, 120), createdAt: lk.createdAt || new Date().toISOString() }; });
+}
+
+/** Short content revision id for drawings/exports traceability (§10.3): FNV-1a
+ *  over identity + update time + object inventory. Same model → same revision. */
+export function hashRevision(p: Pick<Ga1aProject, 'id' | 'updatedAt' | 'objects'>): string {
+  let h = 2166136261;
+  const mix = (s: string) => { for (let i = 0; i < s.length; i += 1) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } };
+  mix(p.id); mix(p.updatedAt);
+  for (const o of p.objects) mix(`${o.id}:${o.name}:${o.position.join(',')}:${o.size.join(',')}`);
+  return (h >>> 0).toString(16).padStart(8, '0');
 }
 
 export function serializeProject(p: Ga1aProject): string {

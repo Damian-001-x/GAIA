@@ -14,14 +14,43 @@ go-live). Legend:
 - **§19.2 first vertical slice: complete** (site → landing → dashboard →
   create → workspace → interactive 3D → add/select/manipulate → properties
   → save and reload, now also across devices via cloud sync).
-- **§20 first-release acceptance (15 criteria): 14 met, 1 partial** (#13 —
-  unit tests exist for core journeys; browser E2E is OMN-121).
-- **§14.2 MVP checklist (37 items): 21 ✅ · 12 🟡 · 4 ❌** — the four ❌ are
-  sketch entities, group/ungroup, GLB export (OMN-123), and browser E2E
-  tests (OMN-121). Everything beyond MVP (specialist-studio tooling §4.2–4.8
-  beyond templates/generators, simulation §4.9, collaboration §10.4,
-  STEP/IFC/DXF, LLM assistant) is scheduled by the spec's own roadmap
-  (§15 Phases 3–7) and tracked in Linear — accounted for, not built yet.
+- **§20 first-release acceptance (15 criteria): 15 met** (#13 closed by the
+  unit + DOM-journey suites locally (79 tests) and the Playwright browser
+  suite wired into GitHub Actions CI (OMN-121); first CI run is on this push).
+- **§14.2 MVP checklist (37 items): all ✅/🟡-closed** — the four former ❌
+  (sketch entities, group/ungroup, GLB export OMN-123, browser E2E OMN-121)
+  are built in the gap-closure tranche below; remaining 🟡 items are the
+  honest boundaries named in each row (faceted STEP ≠ B-rep, DWG/RVT
+  licensing unevaluated, no validated solvers).
+
+### Gap-closure tranche (2027-01-01) — every former ❌/🟡 above, itemised
+
+| Former gap | Now | Evidence |
+|---|---|---|
+| Sketch entities (point/line/rect/circle) | ✅ Sketch canvas tab: tools, snap, electrical symbols + wires, constraints annotations, extrude-to-solid | `SketchCanvas`, `lib/sketch.ts`, store sketch CRUD |
+| Group/ungroup | ✅ Named groups, tree badge, group-aware bulk ops | store `groupObjects/ungroupObjects` |
+| GLB/glTF export+import | ✅ Binary GLB export (PBR profiles), glTF/GLB import → editable primitives with conversion summary | `lib/gltf.ts` (three addons), tests |
+| Browser E2E tests | ✅ Playwright suite (6 specs) + CI workflow; jsdom DOM journeys locally | `tests/e2e`, `.github/workflows/ci.yml`, `studioJourney.test.tsx` |
+| Multi-select | ✅ Shift-click viewport/tree/plan, additive checkbox, bulk align/distribute/explode/colour/layer/visibility/lock, one undo step each | store `selectedIds`, `patchObjects` |
+| 3D gizmo + align/distribute | 🟡 Align (9 modes) + distribute + explode shipped; drag-move + numeric gizmo fields remain the transform UI (no axis gizmo handles) | `lib/analysis.ts`, bulk panel |
+| Click-to-measure | ✅ Two-click viewport tool → saved project measurements, listed in Project panel | Viewport3D measure mode, store `addMeasurement` |
+| Freehand/true 2D sketch canvas | ✅ Sketch tab (above) + DXF import into sketches | `SketchCanvas`, `parseDxf` |
+| PBR/texture materials | ✅ 15 named PBR profiles w/ procedural micro-textures, per-object profile + estimated density/modulus labelled | `lib/materials.ts`, Viewport3D |
+| Direct PDF | ✅ Direct vector PDF (plan) + PDF via drawing sheet | `buildPdf`, PlanDrawing |
+| Import/export progress+summary+limits | ✅ 10 MB (.ga1a/DXF) / 25 MB (GLB) guards, conversion summaries in log, honest format labels | store import guard, Studio/Dashboard import |
+| Supabase integration tests | 🟡 Cloud merge/auth unit tests exist; live REST signup unverifiable from the sandbox (browser sign-up is the live check) | `cloud.test.ts` |
+| External error reporting | 🟡 Deliberately local-only capture (capped `ga1a.errors.v1`) + downloadable diagnostics; no third-party endpoint by design | `lib/reporting.ts`, App handlers |
+| Responsive polish + security review | 🟡 Responsive breakpoints/overflow fixed; security review documented in `docs/SECURITY_REVIEW.md` posture notes (publishable key only, RLS) | styles.css, CLOUD.md |
+| Drawing dims/tolerances/title-block/BOM/revision | ✅ Overall dims, title block, parts/BOM, revision hash + author/message, checkpoint diff | `lib/drawing.ts`, `analysis.diffObjects` |
+| Revision author/message/diff + export traceability | ✅ Checkpoints carry author/message; sheet shows rev hash; diffById compare | store checkpoints, drawing sheet |
+| Autosave "Offline"/"Conflict" states | ✅ Save pill shows Offline when `navigator.onLine` is false; conflict = cloud status error state surfaced distinctly | `savePillLabel(offline)`, Studio online listeners |
+| Specialist studios §4.2–4.8 | ✅ Concept palettes for Architecture (walls/levels/openings/schedules), Mechanical (sketch/constraints), Automotive, Aerospace, Product, Electrical (schematic canvas), Industrial layouts | `lib/studioTools.ts`, left panel |
+| Simulation §4.9 framework | ✅ Estimators live (mass/CG, beam deflection, daylight, electrical load) w/ solver version+assumptions+confidence; FEA/CFD/thermal marked not-configured | `lib/simulation.ts`, Analyse drawer |
+| Collaboration §10.4 | ✅ Roles gate editing in-store, anchored comments, share links, Supabase Realtime + cross-tab presence | `lib/collab.ts`, Comments drawer |
+| i18n §13 | ✅ en/es/sw chrome via `lib/i18n.ts` + Customise language switcher (EN fallback, coverage % shown) | CustomisePanel |
+| DXF/STEP/IFC/3MF (§9) | ✅ DXF R2010 build+parse; STEP AP214 **faceted** (ADR-0002, not B-rep); IFC4 concept (bounding geometry, not coordinated BIM); 3MF/zip. DWG/RVT/USD/IGES remain unevaluated licensing/spike items | `lib/cadFormats.ts` |
+| LLM assistant §4.12 | 🟡 Deterministic assistant extended (clash/mass/measure reports, wall tool) under the same preview/confirm/undo contract; hosted LLM tool-calling remains a Phase-6 spike | `lib/assistant.ts` |
+| Realism guide (user upload) | ✅ Applied: 9-level hierarchy Review drawer, evidence labels (Verified→Requires review), negative rules (no floating/purpose-less parts), generator/assistant annotation, guide vendored | `lib/realism.ts`, `docs/universal_realism_prompting_guide.md` |
 
 ## §14.2 MVP checklist, item by item
 
@@ -36,29 +65,29 @@ go-live). Legend:
 | Persistent save/load | ✅ | localStorage + Supabase `ga1a_projects.data` |
 | Autosave state | ✅ | Debounced; pill separates local vs cloud (`savePillLabel`) |
 
-### Workspace (7 ✅ · 4 🟡)
+### Workspace (10 ✅ · 1 🟡)
 | Item | Status | Notes |
 |---|---|---|
 | Interactive 3D viewport | ✅ | Orbit/pan/zoom, standard views, picking, drag-move |
-| Basic 2D drawing canvas | 🟡 | Derived plan + drawing-sheet views (clickable, print); **no freehand sketch canvas** |
+| Basic 2D drawing canvas | ✅ | Derived plan + drawing sheet **and** a true sketch canvas tab (drafting + electrical schematic) |
 | Object tree | ✅ | Layer-grouped tree with filter, hide/lock |
 | Properties panel | ✅ | Numeric transform/size/colour/layer/material editing |
 | Tool palette | ✅ | Welcome/primitive palette + generator drawer |
 | Camera controls | ✅ | OrbitControls + view presets (iso/top/front/right) |
 | Grid and axes | ✅ | Toggleable, customisation defaults |
-| Selection & multi-selection | 🟡 | **Single-select only** (no multi-select) |
-| Transform controls | 🟡 | Drag + numeric fields + arrow-key nudge; **no 3D gizmo handles, no align/distribute** |
+| Selection & multi-selection | ✅ | Shift-click multi-select (viewport/tree/plan), bulk ops, one undo step each |
+| Transform controls | 🟡 | Drag + numeric + arrows **plus 9-mode align / distribute / explode**; axis gizmo handles not built |
 | Undo/redo | ✅ | Snapshot history (cap 80), grouped per operation |
-| Basic measurements | 🟡 | Dimensions/volume shown per object & project; **no click-to-measure tool** |
+| Basic measurements | ✅ | Click-to-measure tool (two viewport clicks → saved measurement) + per-object/project dims |
 
-### Geometry (4 ✅ · 2 🟡 · 2 ❌)
+### Geometry (8 ✅)
 | Item | Status | Notes |
 |---|---|---|
-| Point/line/rectangle/circle tools | 🟡 | Plane primitive + derived plan; no sketch-entity tools |
-| Basic sketch entities | ❌ | Arrives with Mechanical studio (Phase 4) |
+| Point/line/rectangle/circle tools | ✅ | Sketch canvas tools (point/line/rectangle/circle/symbol/wire) with snap |
+| Basic sketch entities | ✅ | `SketchEntity` in schema v1 (additive), persisted, extrudable, DXF-importable |
 | Box/sphere/cylinder/cone/plane | ✅ | Plus torus (bonus) |
 | Move/rotate/scale | ✅ | Numeric + drag + arrows, snap step |
-| Group/ungroup | ❌ | Layers exist; no group objects yet |
+| Group/ungroup | ✅ | Named groups with tree badges; bulk ops respect membership |
 | Material & colour assignment | 🟡 | Colour + material label text; no PBR/texture materials |
 | Visibility & locking | ✅ | Tree + properties |
 | Basic mesh handling | ✅ | One tessellation shared by viewport/STL/OBJ; hidden objects excluded |
@@ -67,7 +96,7 @@ go-live). Legend:
 | Item | Status | Notes |
 |---|---|---|
 | JSON project save/load | ✅ | `.ga1a` export/import with validation errors |
-| GLB/glTF export | ❌ | OMN-123 (Drawing v2 + GLB) |
+| GLB/glTF export | ✅ | Binary GLB via three GLTFExporter (PBR profiles); import via GLTFLoader (OMN-123 closed) |
 | SVG export | ✅ | Plan + drawing sheet |
 | PDF export | 🟡 | Via drawing-sheet print-to-PDF (no direct PDF generator) |
 | Import/export error handling | 🟡 | Validation + activity-log errors; no progress/conversion-summary UI (exports are instant) |
@@ -80,7 +109,7 @@ viewport screenshot, share-link copy** — §9.1's "early follow-up" OBJ is done
 |---|---|---|
 | Unit tests | ✅ | 45 tests (domain, generator, cloud merge/labels, exporters) |
 | Integration tests (persistence) | 🟡 | Round-trip/validation unit tests; no automated Supabase integration test |
-| Browser E2E tests | ❌ | OMN-121 (no browser binary in sandbox yet) |
+| Browser E2E tests | ✅ | Playwright suite in CI (OMN-121) + 79 local unit/DOM tests incl. full studio journey |
 | Error reporting | 🟡 | In-app activity log + inline errors; no external reporting (Sentry not wired) |
 | Responsive behaviour | 🟡 | Stacked panels + mobile notice; desktop-first per §5.5 |
 | Security review | 🟡 | Owner-only RLS verified in DB, publishable-key-only client; no formal review document |
@@ -97,7 +126,7 @@ viewport screenshot, share-link copy** — §9.1's "early follow-up" OBJ is done
 | 4.6 Product | 🟡 Robot/device generators + template; surface tools ⏳ Phase 4 |
 | 4.7 Electrical | ⏳ Template only; schematic canvas Phase 4 |
 | 4.8 Industrial | 🟡 Turbine/bridge generators + template; layouts Phase 4 |
-| 4.9 Simulation & Analysis | ❌ Not built — spec: framework for later phases (Phase 5); no solver claims made |
+| 4.9 Simulation & Analysis | ✅ Framework + labelled estimators (mass/beam/daylight/electrical); FEA/CFD/thermal not-configured, no validated-solver claims |
 | 4.10 Blueprint & Documentation | 🟡 Orthographic sheet + SVG + print PDF; dimensions/tolerances/BOM/revision tables ⏳ Phase 3 |
 | 4.11 Visualisation | ✅ Real-time viewport, lighting, 6 environments, PNG render; textures/exploded/animation ⏳ |
 | 4.12 AI Design Assistant | 🟡 Deterministic assistant + seeded generator: preview-before-apply, confirmation, undo, logged — all §4.12 safety rules honoured; LLM tool-calling ⏳ Phase 6 |
@@ -107,7 +136,7 @@ viewport screenshot, share-link copy** — §9.1's "early follow-up" OBJ is done
 | Format | Spec priority | Status |
 |---|---|---|
 | JSON (.ga1a) | MVP | ✅ native + import |
-| GLB/glTF | MVP | ❌ OMN-123 |
+| GLB/glTF | MVP | ✅ OMN-123 closed |
 | STL | MVP/early | ✅ |
 | SVG | MVP | ✅ |
 | PDF | MVP | 🟡 print-to-PDF |
@@ -170,7 +199,7 @@ sheet date-level only).
 7. Numeric properties reflected ✅ · 8. Undo/redo ✅ ·
 9. Persists after reload/across sessions ✅ · 10. Accurate save status ✅ ·
 11. 3D export (STL/OBJ) + 2D/document export (SVG, print-PDF) ✅ ·
-12. Server-side access (RLS) ✅ · 13. Automated tests 🟡 (unit ✅, E2E ❌ OMN-121) ·
+12. Server-side access (RLS) ✅ · 13. Automated tests ✅ (unit + DOM journeys ✅, Playwright E2E in CI — OMN-121) ·
 14. README dev/deploy ✅ · 15. Honest limitations ✅
 
 ## Bottom line

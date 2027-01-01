@@ -3,6 +3,7 @@ import { RotateCcw, SlidersHorizontal, X } from 'lucide-react';
 import type { Ga1aProject } from '../lib/domain';
 import { ENVIRONMENTS, getCustomisation, type EnvId } from '../lib/domain';
 import { useGa1a } from '../lib/store';
+import { LOCALES, t as translate, translationCoverage, type Locale } from '../lib/i18n';
 
 const ACCENTS = ['#22d3ee', '#38bdf8', '#818cf8', '#a78bfa', '#f472b6', '#fb7185', '#f59e0b', '#34d399', '#22c55e', '#eab308'];
 const SNAP_OPTIONS = [0.1, 0.25, 0.5, 1];
@@ -16,6 +17,7 @@ export default function CustomisePanel({ project }: { project: Ga1aProject }) {
   const st = useGa1a.getState;
   const leftOpen = useGa1a((s) => s.leftOpen);
   const rightOpen = useGa1a((s) => s.rightOpen);
+  const locale = useGa1a((s) => s.locale);
   const [confirmReset, setConfirmReset] = useState(false);
   const cust = getCustomisation(project);
   const patch = (p: Parameters<ReturnType<typeof useGa1a.getState>['patchCustomisation']>[0]) => st().patchCustomisation(p);
@@ -35,6 +37,15 @@ export default function CustomisePanel({ project }: { project: Ga1aProject }) {
         <button className="icon-btn" onClick={() => st().setCustomiseOpen(false)} aria-label="Close customisation"><X size={16} /></button>
       </div>
       <p className="fineprint">Saved inside this project file — export a .ga1a and the customisation travels with it.</p>
+
+      <h4>{translate('language', locale)}</h4>
+      <div className="field">
+        <span>{translate('language', locale)}</span>
+        <select value={locale} onChange={(e) => st().setLocale(e.target.value as Locale)} aria-label="Interface language">
+          {LOCALES.map((l) => <option key={l.id} value={l.id}>{l.label} ({Math.round(translationCoverage(l.id) * 100)}% translated)</option>)}
+        </select>
+        <p className="fineprint">Workspace chrome is translated; engineering labels stay in English where codes/specs use them.</p>
+      </div>
 
       <h4>Appearance</h4>
       <div className="field">

@@ -1,5 +1,8 @@
-import type { PrimitiveKind, SceneObject, StudioId } from './domain';
+import type { Ga1aProject, PrimitiveKind, SceneObject, StudioId } from './domain';
 import { makeObject, templateObjects } from './domain';
+import { annotateObjects, findFloating, findIntersections } from './realism';
+import { estimateMass } from './simulation';
+import { measurePair } from './analysis';
 
 /**
  * GA1A Assistant — deterministic, local, preview-before-apply (spec §4.12).
@@ -47,14 +50,54 @@ const numberNear = (text: string, patterns: RegExp[]): number | undefined => {
 
 export function parseAssistantCommand(
   raw: string,
-  ctx: { selected: SceneObject | null; objectCount: number },
+  ctx: { selected: SceneObject | null; objectCount: number; objects?: SceneObject[]; project?: Ga1aProject },
 ): Proposal {
   const text = raw.trim().toLowerCase();
   if (!text) return { summary: 'Tell me what to build.', lines: [], addObjects: [], unsupported: true };
 
+  const selected = ctx.selected;
+  // --- realism review reports (guide §21 QA, report-only proposals) -------
+  if (/(check|find|review).*(clash|intersect|collision|overlap)/.test(text) || /\bclashes\b/.test(text)) {
+    const objs = ctx.objects ?? (selected ? [selected] : []);
+    const hits = findIntersections(objs);
+    const floats = findFloating(objs);
+    return {
+      summary: `Clash review — ${hits.length} intersection(s), ${floats.length} floating (unrotated bounding boxes)`,
+      lines: [
+        ...hits.slice(0, 6).map((h) => `∩ ${h.aName} × ${h.bName} (${h.volumeM3.toFixed(3)} m³ overlap)`),
+        ...floats.slice(0, 4).map((f) => `↑ ${f.name} floats ${f.clearanceM.toFixed(2)} m`),
+        ...(hits.length || floats.length ? [] : ['No clashes or floating parts detected. Open Review for the full evidence report.']),
+      ],
+      addObjects: [], unsupported: true,
+    };
+  }
+  if (/(estimate\s+)?(mass|weight|heavy|centre of gravity|center of gravity)/.test(text)) {
+    if (!ctx.project) return { summary: 'Mass estimate needs the open project context.', lines: ['Open a project, then ask again.'], addObjects: [], unsupported: true };
+    const r = estimateMass(ctx.project, ctx.objects ?? ctx.project.objects);
+    return {
+      summary: `Mass estimate: ${(r.totalKg >= 1000 ? `${(r.totalKg / 1000).toFixed(2)} t` : `${r.totalKg.toFixed(1)} kg`)} (Estimated) · CG [${r.centreOfGravity.map((v) => v.toFixed(2)).join(', ')}]`,
+      lines: [...r.parts.slice(0, 5).map((pt) => `${pt.name}: ${pt.massKg.toFixed(1)} kg`), 'Assumptions: typical-range densities per material profile — see Analyse drawer.'],
+      addObjects: [], unsupported: true,
+    };
+  }
+  if (/\bmeasure\b|distance to/.test(text) && selected && ctx.objects) {
+    const others = ctx.objects.filter((o) => o.id !== selected.id && o.visible);
+    if (!others.length) return { summary: 'No other visible object to measure to.', lines: [], addObjects: [], unsupported: true };
+    const nearest = others.map((o) => ({ o, d: measurePair(selected, o) })).sort((a, b) => a.d.centreDistanceM - b.d.centreDistanceM)[0];
+    return {
+      summary: `Nearest to “${selected.name}”: ${nearest.o.name}`,
+      lines: [`Centre distance ${nearest.d.centreDistanceM.toFixed(2)} m · surface gap ${nearest.d.gapM.toFixed(2)} m${nearest.d.overlaps ? ' · OVERLAPPING' : ''}`],
+      addObjects: [], unsupported: true,
+    };
+  }
+  if (/\b(add|place|build)\b.*\bwall\b/.test(text)) {
+    const n = ctx.objectCount;
+    const wall = makeObject('box', { name: `Wall ${n + 1}`, color: colourWall(text), material: 'Masonry (visual)', layer: 'Architecture', role: 'wall', confidence: 'conceptual', position: [(n % 5 - 2) * 1.4, 1.5, -2.6], size: [6, 3, 0.25], notes: 'Assistant-placed wall (preview applied).' });
+    return { summary: 'Add a 6 m concept wall segment', lines: [`+ ${wall.name} at [${wall.position.join(', ')}]`], addObjects: annotateObjects([wall]) };
+  }
+
   const colour = COLOURS.find(([r]) => r.test(text))?.[1];
   const kind = KIND_SYNONYMS.find(([r]) => r.test(text))?.[1];
-  const selected = ctx.selected;
 
   // --- whole-concept templates -------------------------------------------
   const concept: [RegExp, StudioId, string][] = [
@@ -146,13 +189,18 @@ export function parseAssistantCommand(
   return {
     summary: 'I can turn that into editable modelling operations:',
     lines: [
-      '“add a red box”, “add 3 spheres in a row”, “add a cylinder at x=2 z=-1”',
+      '“add a red box”, “add 3 spheres in a row”, “add a cylinder at x=2 z=-1”, “add a wall”',
+      'Review: “check clashes”, “estimate mass”, “measure” (reports with evidence labels)',
       '“add a house / car / aircraft” for a concept template',
       'With an object selected: “make it blue”, “move it 2m left”, “rotate 45”, “bigger”, “delete it”',
     ],
     addObjects: [],
     unsupported: true,
   };
+}
+
+function colourWall(text: string): string {
+  return /red/.test(text) ? '#​B91C1C'.replace('\u200b', '') : '#e7e5e4';
 }
 
 function needSelection(verb: string): Proposal {

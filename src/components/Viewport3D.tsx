@@ -5,6 +5,50 @@ import type { EnvId, SceneObject, Vec3 } from '../lib/domain';
 import { dimensions, environmentById } from '../lib/domain';
 import { createRng } from '../lib/generator';
 import { primitiveGeometry } from '../lib/geometry3d';
+import { profileForObject } from '../lib/materials';
+import { canPerform } from '../lib/collab';
+
+/** Procedural near-white micro-textures (Realism Guide §9.3): speckle for
+ *  concrete/masonry/tyre, grain for timber/fabric, brushed lines for metals.
+ *  Tinted by the material colour, so hue survives; variation stays subtle. */
+const textureCache = new Map<string, THREE.CanvasTexture>();
+function microTexture(kind: 'speckle' | 'grain' | 'brushed'): THREE.CanvasTexture {
+  const hit = textureCache.get(kind);
+  if (hit) return hit;
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 128;
+  const g = cv.getContext('2d')!;
+  g.fillStyle = '#f4f4f4';
+  g.fillRect(0, 0, 128, 128);
+  let seed = kind.length * 7919 + 13;
+  const rnd = () => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return seed / 4294967296; };
+  if (kind === 'speckle') {
+    for (let i = 0; i < 900; i += 1) {
+      const v = 205 + Math.floor(rnd() * 45);
+      g.fillStyle = `rgb(${v},${v},${v})`;
+      g.fillRect(rnd() * 128, rnd() * 128, 1 + rnd() * 2, 1 + rnd() * 2);
+    }
+  } else if (kind === 'grain') {
+    for (let y = 0; y < 128; y += 3) {
+      const v = 212 + Math.floor(rnd() * 38);
+      g.fillStyle = `rgb(${v},${v - 6},${v - 14})`;
+      g.fillRect(0, y + Math.sin(y) * 1.5, 128, 1.4);
+    }
+  } else {
+    for (let i = 0; i < 220; i += 1) {
+      const v = 215 + Math.floor(rnd() * 35);
+      const y = rnd() * 128;
+      g.strokeStyle = `rgba(${v},${v},${v},0.7)`;
+      g.beginPath(); g.moveTo(0, y); g.lineTo(128, y + (rnd() - 0.5) * 2); g.stroke();
+    }
+  }
+  const tex = new THREE.CanvasTexture(cv);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(2, 2);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  textureCache.set(kind, tex);
+  return tex;
+}
 import { useGa1a, type CameraView } from '../lib/store';
 import { downloadFile } from '../lib/exporters';
 
@@ -22,13 +66,19 @@ type EngineState = {
   hemi: THREE.HemisphereLight;
   ground: THREE.Mesh;
   envGroup: THREE.Group | null;
-  dragging: { id: string; plane: THREE.Plane; offset: THREE.Vector3 } | null;
+  dragging: { members: { id: string; orig: THREE.Vector3 }[]; plane: THREE.Plane; primaryOffset: THREE.Vector3; primaryOrig: THREE.Vector3 } | null;
   downAt: { x: number; y: number; hit: boolean } | null;
+  matSigs: Map<string, string>;
+  measureFirst: THREE.Vector3 | null;
+  measureObjs: THREE.Object3D[];
 };
 
 interface Props {
   objects: SceneObject[];
   selectedId: string | null;
+  selectedIds?: string[];
+  measureMode?: boolean;
+  onMeasureComplete?: (a: Vec3, b: Vec3) => void;
   showGrid: boolean;
   showAxes: boolean;
   cameraCmd: { view: CameraView; nonce: number } | null;
@@ -48,9 +98,15 @@ interface Props {
  * tessellates and renders it, and reports transient drag patches that become
  * a single undo step on pointer-up.
  */
-export default function Viewport3D({ objects, selectedId, showGrid, showAxes, cameraCmd, environment, envIntensity, shadows, snapStep, screenshotNonce = 0, projectName = 'ga1a' }: Props) {
+export default function Viewport3D({ objects, selectedId, selectedIds, showGrid, showAxes, cameraCmd, environment, envIntensity, shadows, snapStep, screenshotNonce = 0, projectName = 'ga1a', measureMode = false, onMeasureComplete }: Props) {
   const snapStepRef = useRef(snapStep);
   snapStepRef.current = snapStep;
+  const measureModeRef = useRef(measureMode);
+  measureModeRef.current = measureMode;
+  const onMeasureRef = useRef(onMeasureComplete);
+  onMeasureRef.current = onMeasureComplete;
+  const selectedIdsRef = useRef<string[]>(selectedIds ?? (selectedId ? [selectedId] : []));
+  selectedIdsRef.current = selectedIds ?? (selectedId ? [selectedId] : []);
   const hostRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<EngineState | null>(null);
 
@@ -123,6 +179,8 @@ export default function Viewport3D({ objects, selectedId, showGrid, showAxes, ca
       selectionBox: null,
       grid, axes,
       dragging: null, downAt: null,
+      matSigs: new Map<string, string>(),
+      measureFirst: null, measureObjs: [],
     };
     engineRef.current = engine;
 
@@ -140,21 +198,77 @@ export default function Viewport3D({ objects, selectedId, showGrid, showAxes, ca
       return hits[0] as THREE.Intersection | undefined;
     };
 
+    const groundPointAt = (ev: PointerEvent): THREE.Vector3 | null => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const out = new THREE.Vector3();
+      return raycaster.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), out) ? out : null;
+    };
+
+    const clearMeasureVisuals = () => {
+      for (const o of engine.measureObjs) { scene.remove(o); }
+      engine.measureObjs = [];
+      engine.measureFirst = null;
+    };
+
     const onDown = (ev: PointerEvent) => {
+      // Measure tool: two clicks define a saved measurement (object surface or ground).
+      if (measureModeRef.current) {
+        const hit = castAt(ev);
+        const pt = hit ? hit.point.clone() : groundPointAt(ev);
+        if (!pt) return;
+        const snapOn = useGa1a.getState().snap;
+        const step = snapStepRef.current || 0.25;
+        const snapped = new THREE.Vector3(snapOn ? Math.round(pt.x / step) * step : pt.x, snapOn ? Math.round(pt.y / step) * step : pt.y, snapOn ? Math.round(pt.z / step) * step : pt.z);
+        if (!engine.measureFirst) {
+          clearMeasureVisuals();
+          engine.measureFirst = snapped;
+          const dot = new THREE.Mesh(new THREE.SphereGeometry(0.09, 12, 10), new THREE.MeshBasicMaterial({ color: 0xf59e0b }));
+          dot.position.copy(snapped);
+          scene.add(dot);
+          engine.measureObjs.push(dot);
+          useGa1a.getState().logMsg('Measure: first point set — click the second point.', 'info');
+        } else {
+          const a = engine.measureFirst.clone();
+          const geo = new THREE.BufferGeometry().setFromPoints([a, snapped]);
+          const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0xf59e0b }));
+          scene.add(line);
+          const dot2 = new THREE.Mesh(new THREE.SphereGeometry(0.09, 12, 10), new THREE.MeshBasicMaterial({ color: 0xf59e0b }));
+          dot2.position.copy(snapped);
+          scene.add(dot2);
+          engine.measureObjs.push(line, dot2);
+          const av: Vec3 = [a.x, a.y, a.z], bv: Vec3 = [snapped.x, snapped.y, snapped.z];
+          engine.measureFirst = null;
+          useGa1a.getState().logMsg(`Measured ${Math.hypot(bv[0] - av[0], bv[1] - av[1], bv[2] - av[2]).toFixed(2)} m — saved to the project measurements.`, 'success');
+          onMeasureRef.current?.(av, bv);
+        }
+        return;
+      }
       const hit = castAt(ev);
       engine.downAt = { x: ev.clientX, y: ev.clientY, hit: Boolean(hit) };
       if (!hit) return;
       const id = hit.object.userData.id as string;
-      const obj = useGa1a.getState().projects
-        .find((p) => p.id === useGa1a.getState().activeId)?.objects.find((o) => o.id === id);
-      useGa1a.getState().select(id);
+      const state = useGa1a.getState();
+      const additive = ev.shiftKey || ev.metaKey || ev.ctrlKey;
+      state.select(id, { additive });
+      const active = state.projects.find((p) => p.id === state.activeId);
+      const obj = active?.objects.find((o) => o.id === id);
       if (!obj || obj.locked) return;
-      useGa1a.getState().beginHistory();
+      if (!canPerform(state.collabRole, 'edit')) return; // selection still works (review/view)
+      const selIds = useGa1a.getState().selectedIds;
+      const members = (active?.objects ?? [])
+        .filter((o) => selIds.includes(o.id) && !o.locked)
+        .map((o) => ({ id: o.id, orig: new THREE.Vector3(...o.position) }));
+      if (!members.length) return;
+      state.beginHistory();
       const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -obj.position[1]);
       engine.dragging = {
-        id,
+        members,
         plane,
-        offset: hit.point.clone().sub(new THREE.Vector3(...obj.position)),
+        primaryOffset: hit.point.clone().sub(new THREE.Vector3(...obj.position)),
+        primaryOrig: new THREE.Vector3(...obj.position),
       };
       controls.enabled = false;
       renderer.domElement.setPointerCapture(ev.pointerId);
@@ -171,25 +285,31 @@ export default function Viewport3D({ objects, selectedId, showGrid, showAxes, ca
           const snapOn = useGa1a.getState().snap;
           const step = snapStepRef.current || 0.25;
           const snapV = (v: number) => (snapOn ? Math.round(v / step) * step : v);
-          const pos: Vec3 = [
-            snapV(hitPoint.x - engine.dragging.offset.x),
-            useGa1a.getState().projects.find((p) => p.id === useGa1a.getState().activeId)?.objects.find((o) => o.id === engine.dragging!.id)?.position[1] ?? 0,
-            snapV(hitPoint.z - engine.dragging.offset.z),
-          ];
-          useGa1a.getState().patchObject(engine.dragging.id, { position: pos }, { commit: false });
+          const target = new THREE.Vector3(
+            snapV(hitPoint.x - engine.dragging.primaryOffset.x),
+            engine.dragging.primaryOrig.y,
+            snapV(hitPoint.z - engine.dragging.primaryOffset.z),
+          );
+          const delta = target.clone().sub(engine.dragging.primaryOrig);
+          const origById = new Map(engine.dragging.members.map((m) => [m.id, m.orig]));
+          useGa1a.getState().patchObjects(
+            engine.dragging.members.map((m) => m.id),
+            (o) => { const orig = origById.get(o.id) ?? new THREE.Vector3(...o.position); return { position: [orig.x + delta.x, orig.y + delta.y, orig.z + delta.z] as Vec3 }; },
+            { commit: false },
+          );
         }
         return;
       }
       const hit = castAt(ev);
-      renderer.domElement.style.cursor = hit ? 'grab' : '';
+      renderer.domElement.style.cursor = measureModeRef.current ? 'crosshair' : hit ? 'grab' : '';
     };
 
     const onUp = (ev: PointerEvent) => {
       const wasDragging = Boolean(engine.dragging);
       if (engine.dragging) {
-        const id = engine.dragging.id;
-        const obj = useGa1a.getState().projects.find((p) => p.id === useGa1a.getState().activeId)?.objects.find((o) => o.id === id);
-        if (obj) useGa1a.getState().logMsg(`${obj.name} moved to [${obj.position.map((n) => n.toFixed(2)).join(', ')}] m.`, 'info');
+        const n = engine.dragging.members.length;
+        const obj = useGa1a.getState().projects.find((p) => p.id === useGa1a.getState().activeId)?.objects.find((o) => o.id === engine.dragging!.members[0]?.id);
+        if (obj) useGa1a.getState().logMsg(n > 1 ? `Moved ${n} objects together.` : `${obj.name} moved to [${obj.position.map((x) => x.toFixed(2)).join(', ')}] m.`, 'info');
         useGa1a.getState().persist();
       }
       engine.dragging = null;
@@ -275,9 +395,10 @@ export default function Viewport3D({ objects, selectedId, showGrid, showAxes, ca
     const { scene, meshes, signatures } = engine;
     const seen = new Set<string>();
 
+    const detail = objects.length > 250 ? 10 : 28; // LOD for large scenes (§12)
     for (const o of objects) {
       seen.add(o.id);
-      const signature = `${o.kind}:${o.size.map((n) => n.toFixed(4)).join(',')}`;
+      const signature = `${o.kind}:${detail}:${o.size.map((n) => n.toFixed(4)).join(',')}`;
       let mesh = meshes.get(o.id);
       if (!mesh || signatures.get(o.id) !== signature) {
         if (mesh) {
@@ -285,10 +406,18 @@ export default function Viewport3D({ objects, selectedId, showGrid, showAxes, ca
           mesh.geometry.dispose();
           (mesh.material as THREE.Material).dispose();
         }
+        const prof0 = profileForObject(o);
         mesh = new THREE.Mesh(
-          primitiveGeometry(o.kind, o.size),
-          new THREE.MeshStandardMaterial({ color: new THREE.Color(o.color), roughness: 0.55, metalness: 0.18 }),
+          primitiveGeometry(o.kind, o.size, detail),
+          new THREE.MeshStandardMaterial({
+            color: new THREE.Color(o.color),
+            roughness: prof0.roughness, metalness: prof0.metalness,
+            transparent: prof0.transparent, opacity: prof0.opacity,
+            envMapIntensity: prof0.envMapIntensity,
+            map: prof0.texture === 'none' || prof0.texture === 'smooth' ? null : microTexture(prof0.texture),
+          }),
         );
+        engine.matSigs.set(o.id, `${prof0.id}:${prof0.texture}`);
         mesh.castShadow = true;
         mesh.receiveShadow = true;
         mesh.userData.id = o.id;
@@ -306,7 +435,19 @@ export default function Viewport3D({ objects, selectedId, showGrid, showAxes, ca
       mesh.visible = o.visible;
       const mat = mesh.material as THREE.MeshStandardMaterial;
       mat.color.set(o.color);
-      const isSelected = o.id === selectedId;
+      const prof = profileForObject(o);
+      const matSig = `${prof.id}:${prof.texture}`;
+      if (engine.matSigs.get(o.id) !== matSig) {
+        engine.matSigs.set(o.id, matSig);
+        mat.roughness = prof.roughness;
+        mat.metalness = prof.metalness;
+        mat.transparent = prof.transparent;
+        mat.opacity = prof.opacity;
+        mat.envMapIntensity = prof.envMapIntensity;
+        mat.map = prof.texture === 'none' || prof.texture === 'smooth' ? null : microTexture(prof.texture);
+        mat.needsUpdate = true;
+      }
+      const isSelected = o.id === selectedId || selectedIdsRef.current.includes(o.id);
       mat.emissive.set(isSelected ? '#b45309' : '#000000');
       mat.emissiveIntensity = isSelected ? 0.45 : 0;
       mat.opacity = o.locked ? 0.72 : 1;
@@ -339,25 +480,40 @@ export default function Viewport3D({ objects, selectedId, showGrid, showAxes, ca
     }
     engine.grid.visible = showGrid;
     engine.axes.visible = showAxes;
-  }, [objects, selectedId, showGrid, showAxes]);
+  }, [objects, selectedId, selectedIds, showGrid, showAxes]);
 
-  // ---- camera presets -------------------------------------------------------
+  // ---- camera presets + presentation tour ---------------------------------
   useEffect(() => {
     const engine = engineRef.current;
     if (!engine || !cameraCmd) return;
     const { camera, controls } = engine;
     const target = new THREE.Vector3(0, 0.8, 0);
-    const views: Record<CameraView, THREE.Vector3> = {
+    const views: Record<Exclude<CameraView, 'tour'>, THREE.Vector3> = {
       iso: new THREE.Vector3(9, 7.5, 9),
       'persp-reset': new THREE.Vector3(9, 7.5, 9),
       top: new THREE.Vector3(0, 16, 0.001),
       front: new THREE.Vector3(0, 2.2, 13),
       right: new THREE.Vector3(13, 2.2, 0),
     };
-    camera.position.copy(views[cameraCmd.view]);
-    controls.target.copy(target);
-    controls.update();
+    const apply = (v: THREE.Vector3) => { camera.position.copy(v); controls.target.copy(target); controls.update(); };
+    if (cameraCmd.view === 'tour') {
+      const cycle = [views.iso, views.front, views.right, views.top];
+      let idx = 0;
+      apply(cycle[0]);
+      const timer = setInterval(() => { idx = (idx + 1) % cycle.length; apply(cycle[idx]); }, 2800);
+      return () => clearInterval(timer);
+    }
+    apply(views[cameraCmd.view]);
   }, [cameraCmd]);
+
+  // Clear measure visuals when the tool is switched off.
+  useEffect(() => {
+    if (!measureMode && engineRef.current) {
+      for (const o of engineRef.current.measureObjs) engineRef.current.scene.remove(o);
+      engineRef.current.measureObjs = [];
+      engineRef.current.measureFirst = null;
+    }
+  }, [measureMode]);
 
   const envRadiusKey = Math.round(
     objects.reduce((acc, o) => {

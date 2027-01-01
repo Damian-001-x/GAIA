@@ -1,15 +1,17 @@
 import { useMemo, type ReactElement } from 'react';
 import { Printer } from 'lucide-react';
 import type { Ga1aProject, SceneObject } from '../lib/domain';
-import { dimensions } from '../lib/domain';
-import { buildDrawingSheetSvg, exportDrawingSheetSvg } from '../lib/exporters';
+import { dimensions, formatLength } from '../lib/domain';
+import { buildDrawingSheetSvg, downloadFile, exportDrawingSheetSvg } from '../lib/exporters';
+import { sketchesOverlay } from '../lib/drawing';
+import { buildPdf } from '../lib/cadFormats';
 import { useGa1a } from '../lib/store';
 
 /**
  * 2D plan view — a live, clickable projection of the same model (§5.4).
  * Clicking a footprint selects the object in 3D and in the tree.
  */
-export function PlanView({ project, objects, selectedId }: { project: Ga1aProject; objects: SceneObject[]; selectedId: string | null }) {
+export function PlanView({ project, objects, selectedId, selectedIds }: { project: Ga1aProject; objects: SceneObject[]; selectedId: string | null; selectedIds?: string[] }) {
   const select = useGa1a((s) => s.select);
   const bounds = useMemo(() => {
     const b = { minX: -5, maxX: 5, minZ: -5, maxZ: 5 };
@@ -42,7 +44,7 @@ export function PlanView({ project, objects, selectedId }: { project: Ga1aProjec
       <div className="plan-head">
         <div>
           <strong>Top plan — {project.name}</strong>
-          <span> Live projection of the 3D model · grid = 1 metre · click a footprint to select it</span>
+          <span> Live projection of the 3D model · grid = 1 metre · click to select · Shift-click for multi-select · span {formatLength(bounds.maxX - bounds.minX, project.units)} × {formatLength(bounds.maxZ - bounds.minZ, project.units)}</span>
         </div>
         <span className="pill">{objects.filter((o) => o.visible).length} visible</span>
       </div>
@@ -59,14 +61,14 @@ export function PlanView({ project, objects, selectedId }: { project: Ga1aProjec
           const cy = sz(o.position[2]);
           const rx = Math.max(5, (d[0] / 2) * scaleX);
           const rz = Math.max(5, (d[2] / 2) * scaleZ);
-          const selected = o.id === selectedId;
+          const selected = o.id === selectedId || (selectedIds?.includes(o.id) ?? false);
           const common = {
             fill: o.color,
             fillOpacity: selected ? 0.95 : 0.65,
             stroke: selected ? '#fbbf24' : '#e2e8f0',
             strokeWidth: selected ? 4 : 1.4,
             style: { cursor: 'pointer' } as const,
-            onClick: () => select(o.id),
+            onClick: (e: React.MouseEvent) => select(o.id, { additive: e.shiftKey || e.metaKey || e.ctrlKey }),
           };
           return (
             <g key={o.id}>
@@ -81,6 +83,7 @@ export function PlanView({ project, objects, selectedId }: { project: Ga1aProjec
             </g>
           );
         })}
+        <g dangerouslySetInnerHTML={{ __html: sketchesOverlay(project, sx, sz) }} />
         {objects.some((o) => o.visible) || <text x={W / 2} y={H / 2} textAnchor="middle" fill="#94a3b8" fontSize="18">No visible objects — add one from the palette.</text>}
       </svg>
       <p className="fineprint">Footprints use each object's unrotated width/depth. For a dimensioned, printable sheet use the Drawing tab.</p>
@@ -102,13 +105,16 @@ export function DrawingView({ project, objects }: { project: Ga1aProject; object
           <button className="btn ghost" onClick={() => exportDrawingSheetSvg(project, objects)}>
             Download SVG
           </button>
+          <button className="btn ghost" onClick={() => { downloadFile(`${project.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'ga1a'}-plan.pdf`, buildPdf(project, objects), 'application/pdf'); useGa1a.getState().logMsg('Exported direct vector PDF (top plan).', 'success'); }}>
+            Download PDF
+          </button>
           <button className="btn primary" onClick={() => window.print()}>
             <Printer size={16} /> Print / PDF
           </button>
         </div>
       </div>
       <div className="drawing-sheet printable" dangerouslySetInnerHTML={{ __html: svg }} />
-      <p className="fineprint">Concept drawing — not for construction, manufacture, or certification. “Print / PDF” uses your browser's print dialog (Save as PDF).</p>
+      <p className="fineprint">Concept drawing — not for construction, manufacture, or certification. “Download PDF” writes a vector PDF directly; “Print / PDF” uses your browser's print dialog (Save as PDF) for the full sheet.</p>
     </div>
   );
 }

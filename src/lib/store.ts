@@ -1,9 +1,14 @@
 import { create } from 'zustand';
-import type { EnvId, Ga1aProject, PrimitiveKind, ProjectCustomisation, SceneObject, StudioId, UnitSystem, Vec3 } from './domain';
+import type { AccessRole, EnvId, Ga1aProject, PrimitiveKind, ProjectComment, ProjectCustomisation, ProjectLevel, SceneObject, ShareLink, SketchEntity, StudioId, UnitSystem, Vec3 } from './domain';
 import {
   DEFAULT_CUSTOMISATION, cloneObjects, createId, createProject, getCustomisation, makeObject, normalizeSize,
   parseProjectFile, serializeProject, validateProject,
 } from './domain';
+import { alignPositions, distributePositions, type AlignMode } from './analysis';
+import { canPerform, mergePresence, type PresencePeer } from './collab';
+import { isLocale, type Locale } from './i18n';
+import { extrudeSketch } from './sketch';
+import { joinProjectPresence, type PresenceHandle } from './cloud';
 import type { Proposal } from './assistant';
 import {
   deleteCloudProject, fetchCloudProjects, getSessionUser, insertCheckpointRevision, mergeProjectLists,
@@ -24,8 +29,26 @@ let authUnsubscribe: (() => void) | null = null;
 
 export interface LogEntry { id: string; at: string; text: string; tone: 'info' | 'success' | 'warn' | 'error' }
 
-export type CameraView = 'iso' | 'top' | 'front' | 'right' | 'persp-reset';
-export type WorkspaceTab = '3d' | 'plan' | 'drawing';
+/** One undo step: objects + sketches together (sketch edits undo too). */
+export interface HistorySnapshot { objects: SceneObject[]; sketches: SketchEntity[] }
+
+export function cloneSketches(sketches: SketchEntity[] = []): SketchEntity[] {
+  return sketches.map((sk) => ({ ...sk, points: sk.points.map((pt) => ({ ...pt })), constraints: (sk.constraints ?? []).map((c) => ({ ...c })) }));
+}
+
+/** Friendly label for a group id of form `Name::rand` (see groupObjects). */
+export function groupLabel(groupId?: string | null): string {
+  if (!groupId) return '';
+  return groupId.includes('::') ? groupId.split('::')[0] : groupId;
+}
+
+const TAB_ID = `tab-${Math.random().toString(36).slice(2, 10)}`;
+let presenceHandle: PresenceHandle | null = null;
+let presenceChannel: BroadcastChannel | null = null;
+let presenceTimer: ReturnType<typeof setInterval> | null = null;
+
+export type CameraView = 'iso' | 'top' | 'front' | 'right' | 'persp-reset' | 'tour';
+export type WorkspaceTab = '3d' | 'plan' | 'drawing' | 'sketch';
 export type CloudStatus = 'not-configured' | 'signed-out' | 'syncing' | 'synced' | 'error';
 
 interface Ga1aState {
@@ -37,8 +60,8 @@ interface Ga1aState {
   lastSavedAt: string | null;
   log: LogEntry[];
   /** Undo snapshots of the active project's objects. */
-  past: SceneObject[][];
-  future: SceneObject[][];
+  past: HistorySnapshot[];
+  future: HistorySnapshot[];
   showGrid: boolean;
   showAxes: boolean;
   snap: boolean;
@@ -58,6 +81,17 @@ interface Ga1aState {
   rightOpen: boolean;
   generatorOpen: boolean;
   customiseOpen: boolean;
+  /** Full selection (selectedId is the primary). Shift/extended selection. */
+  selectedIds: string[];
+  /** Your access role for the open project (collaboration gate, §10.4). */
+  collabRole: AccessRole;
+  /** Active datum level for studio-tool placement. */
+  activeLevelId: string | null;
+  locale: Locale;
+  /** Live presence peers (Supabase Realtime + cross-tab BroadcastChannel). */
+  peers: PresencePeer[];
+  /** Measure tool: next viewport clicks define a measurement. */
+  measureMode: boolean;
 
   init: () => Promise<void>;
   setAuthOpen: (v: boolean) => void;
@@ -79,7 +113,38 @@ interface Ga1aState {
   setProjectUnits: (units: UnitSystem) => void;
   setProjectStudio: (studio: StudioId) => void;
 
-  select: (id: string | null) => void;
+  select: (id: string | null, opts?: { additive?: boolean }) => void;
+  setSelectedIds: (ids: string[]) => void;
+  setCollabRole: (role: AccessRole) => void;
+  setLocale: (locale: Locale) => void;
+  setActiveLevel: (id: string) => void;
+  setMeasureMode: (v: boolean) => void;
+  beginPresence: () => void;
+  updatePresence: () => void;
+  endPresence: () => void;
+  patchObjects: (ids: string[], patch: Partial<SceneObject> | ((o: SceneObject) => Partial<SceneObject>), opts?: { commit?: boolean }) => void;
+  deleteObjects: (ids: string[]) => void;
+  duplicateObjects: (ids: string[]) => string[];
+  groupObjects: (ids: string[], name?: string) => void;
+  ungroupObjects: (ids: string[]) => void;
+  alignSelected: (mode: AlignMode) => void;
+  distributeSelected: (axis: 0 | 1 | 2) => void;
+  explodeSelected: () => void;
+  addSketch: (sketch: SketchEntity) => string;
+  addSketchesBatch: (sketches: SketchEntity[], label: string) => void;
+  patchSketch: (id: string, patch: Partial<SketchEntity>, opts?: { commit?: boolean }) => void;
+  deleteSketch: (id: string) => void;
+  extrudeSketchById: (id: string, heightM?: number) => void;
+  addMeasurement: (a: Vec3, b: Vec3, label?: string) => void;
+  deleteMeasurement: (id: string) => void;
+  addLevel: (name: string, elevation: number) => void;
+  patchLevel: (id: string, patch: Partial<ProjectLevel>) => void;
+  deleteLevel: (id: string) => void;
+  addComment: (body: string, objectId?: string | null) => void;
+  toggleCommentResolved: (id: string) => void;
+  deleteComment: (id: string) => void;
+  addShareLink: (role: Exclude<AccessRole, 'owner'>, label?: string) => void;
+  removeShareLink: (id: string) => void;
   setTab: (tab: WorkspaceTab) => void;
   setShowGrid: (v: boolean) => void;
   setShowAxes: (v: boolean) => void;
@@ -117,8 +182,10 @@ interface Ga1aState {
 /** Honest save-pill wording: local write and cloud sync are reported separately. */
 export function savePillLabel(s: {
   saveStatus: Ga1aState['saveStatus']; cloudStatus: CloudStatus; hasUser: boolean;
-  lastSavedAt: string | null; lastSyncedAt: string | null;
+  lastSavedAt: string | null; lastSyncedAt: string | null; offline?: boolean;
 }): string {
+  if (s.offline && s.hasUser) return 'Offline — saved locally, will sync when back';
+  if (s.offline && !s.hasUser) return 'Offline — saved locally in this browser';
   const at = (iso: string | null) => (iso ? ` ${new Date(iso).toLocaleTimeString()}` : '');
   if (s.saveStatus === 'saving') return 'Saving locally…';
   if (s.saveStatus === 'error') return 'Save failed — see log';
@@ -230,6 +297,28 @@ export const useGa1a = create<Ga1aState>((set, get) => {
     get().logMsg(label, 'success');
   };
 
+  /** Collaboration gate (§10.4): viewers/reviewers cannot mutate geometry. */
+  const guardEdit = (what: string): boolean => {
+    if (canPerform(get().collabRole, 'edit')) return true;
+    get().logMsg(`“${what}” needs Editor access — your role is ${get().collabRole}. Switch role in the topbar to keep editing.`, 'warn');
+    return false;
+  };
+
+  const activeProjectNow = () => get().projects.find((x) => x.id === get().activeId);
+
+  const snapshotNow = (): HistorySnapshot => {
+    const a = activeProjectNow();
+    return { objects: a ? cloneObjects(a.objects) : [], sketches: cloneSketches(a?.sketches ?? []) };
+  };
+
+  const pruneSelection = (objects: SceneObject[]) => {
+    const ids = new Set(objects.map((o) => o.id));
+    const kept = get().selectedIds.filter((id) => ids.has(id));
+    const cur = get().selectedId;
+    const primary: string | null = cur && ids.has(cur) ? cur : (kept[0] ?? null);
+    set({ selectedIds: primary ? (kept.includes(primary) ? kept : [primary, ...kept]) : kept, selectedId: primary });
+  };
+
   return {
     projects: [],
     pinnedIds: [],
@@ -260,6 +349,12 @@ export const useGa1a = create<Ga1aState>((set, get) => {
     rightOpen: true,
     generatorOpen: false,
     customiseOpen: false,
+    selectedIds: [],
+    collabRole: 'owner',
+    activeLevelId: 'level-0',
+    locale: 'en',
+    peers: [],
+    measureMode: false,
 
     init: () => {
       if (initPromise) return initPromise;
@@ -273,13 +368,14 @@ export const useGa1a = create<Ga1aState>((set, get) => {
             .map((entry) => validateProject(entry))
             .filter((r) => r.ok && r.project)
             .map((r) => r.project as Ga1aProject);
-          let ui: { pinnedIds?: string[]; leftOpen?: boolean; rightOpen?: boolean } = {};
+          let ui: { pinnedIds?: string[]; leftOpen?: boolean; rightOpen?: boolean; locale?: string } = {};
           try { ui = JSON.parse(localStorage.getItem(UI_KEY) ?? '{}'); } catch { ui = {}; }
           set({
             projects: valid,
             pinnedIds: Array.isArray(ui.pinnedIds) ? ui.pinnedIds : [],
             leftOpen: ui.leftOpen !== false,
             rightOpen: ui.rightOpen !== false,
+            locale: isLocale(ui.locale) ? ui.locale : 'en',
             saveStatus: valid.length ? 'saved' : 'not-configured-cloud',
             lastSavedAt: valid.length ? new Date().toISOString() : null,
           });
@@ -315,7 +411,7 @@ export const useGa1a = create<Ga1aState>((set, get) => {
     persist: () => {
       try {
         localStorage.setItem(PROJECTS_KEY, JSON.stringify(get().projects));
-        localStorage.setItem(UI_KEY, JSON.stringify({ pinnedIds: get().pinnedIds, leftOpen: get().leftOpen, rightOpen: get().rightOpen }));
+        localStorage.setItem(UI_KEY, JSON.stringify({ pinnedIds: get().pinnedIds, leftOpen: get().leftOpen, rightOpen: get().rightOpen, locale: get().locale }));
         set({ saveStatus: 'saved', lastSavedAt: new Date().toISOString() });
         scheduleCloudSync();
       } catch (e) {
@@ -326,20 +422,24 @@ export const useGa1a = create<Ga1aState>((set, get) => {
 
     createNewProject: (name, studio, template, units, environment) => {
       const project = createProject(name, studio, template, units, environment);
-      set((s) => ({ projects: [project, ...s.projects], activeId: project.id, selectedId: project.objects[0]?.id ?? null, past: [], future: [], workspaceTab: '3d' }));
+      set((s) => ({ projects: [project, ...s.projects], activeId: project.id, selectedId: project.objects[0]?.id ?? null, selectedIds: project.objects[0] ? [project.objects[0].id] : [], past: [], future: [], workspaceTab: '3d' }));
       scheduleSave();
       get().logMsg(`Created “${project.name}” (${project.objects.length} objects).`, 'success');
       return project.id;
     },
 
     importProjectData: (text, filename) => {
+      if (text.length > 10 * 1024 * 1024) {
+        get().logMsg(`Import failed${filename ? ` (${filename})` : ''}: file exceeds the 10 MB safety limit.`, 'error');
+        return false;
+      }
       const result = parseProjectFile(text);
       if (!result.ok || !result.project) {
         get().logMsg(`Import failed${filename ? ` (${filename})` : ''}: ${result.errors.join(' ')}`, 'error');
         return false;
       }
       const project = { ...result.project, id: createId('prj') };
-      set((s) => ({ projects: [project, ...s.projects], activeId: project.id, selectedId: project.objects[0]?.id ?? null, past: [], future: [] }));
+      set((s) => ({ projects: [project, ...s.projects], activeId: project.id, selectedId: project.objects[0]?.id ?? null, selectedIds: project.objects[0] ? [project.objects[0].id] : [], past: [], future: [] }));
       scheduleSave();
       get().logMsg(`Imported “${project.name}” with ${project.objects.length} objects.`, 'success');
       return true;
@@ -348,11 +448,11 @@ export const useGa1a = create<Ga1aState>((set, get) => {
     openProject: (id) => {
       const target = get().projects.find((x) => x.id === id);
       const cust = getCustomisation(target ?? null);
-      set({ activeId: id, selectedId: null, past: [], future: [], workspaceTab: '3d', assistantOpen: false, generatorOpen: false, customiseOpen: false, showGrid: cust.showGrid, showAxes: cust.showAxes });
+      set({ activeId: id, selectedId: null, selectedIds: [], activeLevelId: target?.levels?.[0]?.id ?? 'level-0', collabRole: 'owner', past: [], future: [], workspaceTab: '3d', assistantOpen: false, generatorOpen: false, customiseOpen: false, showGrid: cust.showGrid, showAxes: cust.showAxes });
       const p = target;
       if (p) get().logMsg(`Opened “${p.name}”.`, 'info');
     },
-    closeStudio: () => set({ activeId: null, selectedId: null, past: [], future: [], assistantOpen: false }),
+    closeStudio: () => { get().endPresence(); set({ activeId: null, selectedId: null, selectedIds: [], past: [], future: [], assistantOpen: false, measureMode: false }); },
 
     deleteProject: (id) => {
       const p = get().projects.find((x) => x.id === id);
@@ -391,7 +491,24 @@ export const useGa1a = create<Ga1aState>((set, get) => {
     setProjectUnits: (units) => { mutateActive((p) => ({ ...p, units })); get().logMsg(`Display units: ${units === 'metric' ? 'metres' : 'feet/inches'} (stored canonically in metres).`, 'info'); },
     setProjectStudio: (studio) => { mutateActive((p) => ({ ...p, studio })); get().logMsg(`Studio: ${studio}. Template objects are unchanged.`, 'info'); },
 
-    select: (id) => set({ selectedId: id }),
+    select: (id, opts) => {
+      if (id === null) { set({ selectedId: null, selectedIds: [] }); return; }
+      if (opts?.additive) {
+        const cur = get().selectedIds;
+        const next = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id];
+        set({ selectedIds: next, selectedId: next[next.length - 1] ?? null });
+      } else {
+        set({ selectedId: id, selectedIds: [id] });
+      }
+    },
+    setSelectedIds: (ids) => {
+      const uniq = [...new Set(ids)];
+      set({ selectedIds: uniq, selectedId: uniq[uniq.length - 1] ?? get().selectedId });
+    },
+    setCollabRole: (role) => { set({ collabRole: role }); get().logMsg(`Access role: ${role}. ${role === 'owner' || role === 'editor' ? 'Editing enabled.' : role === 'reviewer' ? 'You can comment and view, but not edit geometry.' : 'View-only: you can inspect but not edit.'}`, 'info'); },
+    setLocale: (locale) => { set({ locale }); scheduleSave(); },
+    setActiveLevel: (id) => set({ activeLevelId: id }),
+    setMeasureMode: (measureMode) => set({ measureMode }),
     setTab: (workspaceTab) => set({ workspaceTab }),
     setShowGrid: (showGrid) => set({ showGrid }),
     setShowAxes: (showAxes) => set({ showAxes }),
@@ -400,12 +517,13 @@ export const useGa1a = create<Ga1aState>((set, get) => {
     requestCamera: (view) => set((s) => ({ cameraCmd: { view, nonce: s.cameraCmd ? s.cameraCmd.nonce + 1 : 1 } })),
 
     beginHistory: () => {
-      const active = get().projects.find((p) => p.id === get().activeId);
-      if (!active) return;
-      set((s) => ({ past: [...s.past.slice(-HISTORY_LIMIT + 1), cloneObjects(active.objects)], future: [] }));
+      if (!activeProjectNow()) return;
+      const snap = snapshotNow();
+      set((s) => ({ past: [...s.past.slice(-HISTORY_LIMIT + 1), snap], future: [] }));
     },
 
     addObject: (kind, overrides) => {
+      if (!guardEdit('Add object')) return '';
       const id = createId('obj');
       const existing = get().projects.find((p) => p.id === get().activeId)?.objects.length ?? 0;
       const activeNow = get().projects.find((p) => p.id === get().activeId);
@@ -421,11 +539,12 @@ export const useGa1a = create<Ga1aState>((set, get) => {
       withHistory(`Added ${obj.name}.`, () => {
         mutateActive((p) => ({ ...p, objects: [...p.objects, obj] }));
       });
-      set({ selectedId: id });
+      set({ selectedId: id, selectedIds: [id] });
       return id;
     },
 
     patchObject: (id, patch, opts) => {
+      if (!guardEdit('Edit object')) return;
       if (opts?.commit !== false) get().beginHistory();
       mutateActive((p) => ({
         ...p,
@@ -442,15 +561,17 @@ export const useGa1a = create<Ga1aState>((set, get) => {
     },
 
     deleteObject: (id) => {
+      if (!guardEdit('Delete object')) return;
       const target = get().projects.find((p) => p.id === get().activeId)?.objects.find((o) => o.id === id);
       if (target?.locked) { get().logMsg(`“${target.name}” is locked — unlock it to delete.`, 'warn'); return; }
       withHistory(`Deleted ${target?.name ?? 'object'}.`, () => {
         mutateActive((p) => ({ ...p, objects: p.objects.filter((o) => o.id !== id) }));
       });
-      if (get().selectedId === id) set({ selectedId: null });
+      pruneSelection(get().projects.find((p) => p.id === get().activeId)?.objects ?? []);
     },
 
     duplicateObject: (id) => {
+      if (!guardEdit('Duplicate object')) return null;
       const src = get().projects.find((p) => p.id === get().activeId)?.objects.find((o) => o.id === id);
       if (!src) return null;
       const copy: SceneObject = {
@@ -461,17 +582,19 @@ export const useGa1a = create<Ga1aState>((set, get) => {
         locked: false,
       };
       withHistory(`Duplicated ${src.name}.`, () => mutateActive((p) => ({ ...p, objects: [...p.objects, copy] })));
-      set({ selectedId: copy.id });
+      set({ selectedId: copy.id, selectedIds: [copy.id] });
       return copy.id;
     },
 
     clearObjects: () => {
+      if (!guardEdit('Clear scene')) return;
       withHistory('Cleared all objects (undo to restore).', () =>
         mutateActive((p) => ({ ...p, objects: [] })));
-      set({ selectedId: null });
+      set({ selectedId: null, selectedIds: [] });
     },
 
     applyProposal: (proposal) => {
+      if (!guardEdit('Apply assistant proposal')) return;
       withHistory(proposal.summary, () => {
         mutateActive((p) => {
           let objects = p.objects;
@@ -491,7 +614,7 @@ export const useGa1a = create<Ga1aState>((set, get) => {
     },
 
     addObjectsBatch: (objects, opts) => {
-      if (!objects.length) return;
+      if (!objects.length || !guardEdit('Place objects')) return;
       const copies = cloneObjects(objects).map((o) => ({
         ...o,
         id: createId('obj'),
@@ -500,7 +623,7 @@ export const useGa1a = create<Ga1aState>((set, get) => {
       withHistory(opts.label, () => {
         mutateActive((p) => ({ ...p, objects: opts.replace ? copies : [...p.objects, ...copies] }));
       });
-      set({ selectedId: copies[0]?.id ?? null });
+      set({ selectedId: copies[0]?.id ?? null, selectedIds: copies[0] ? [copies[0].id] : [] });
     },
 
     setEnvironment: (env) => {
@@ -533,10 +656,11 @@ export const useGa1a = create<Ga1aState>((set, get) => {
       if (!prev || !active) { get().logMsg('Nothing to undo.', 'info'); return; }
       set({
         past: past.slice(0, -1),
-        future: [cloneObjects(active.objects), ...future],
-        projects: projects.map((p) => (p.id === activeId ? { ...p, objects: cloneObjects(prev), updatedAt: new Date().toISOString() } : p)),
+        future: [snapshotNow(), ...future],
+        projects: projects.map((p) => (p.id === activeId ? { ...p, objects: cloneObjects(prev.objects), sketches: cloneSketches(prev.sketches), updatedAt: new Date().toISOString() } : p)),
       });
       scheduleSave();
+      pruneSelection(prev.objects);
       get().logMsg('Undo.', 'info');
     },
     redo: () => {
@@ -546,10 +670,11 @@ export const useGa1a = create<Ga1aState>((set, get) => {
       if (!next || !active) { get().logMsg('Nothing to redo.', 'info'); return; }
       set({
         future: future.slice(1),
-        past: [...past, cloneObjects(active.objects)],
-        projects: projects.map((p) => (p.id === activeId ? { ...p, objects: cloneObjects(next), updatedAt: new Date().toISOString() } : p)),
+        past: [...past, snapshotNow()],
+        projects: projects.map((p) => (p.id === activeId ? { ...p, objects: cloneObjects(next.objects), sketches: cloneSketches(next.sketches), updatedAt: new Date().toISOString() } : p)),
       });
       scheduleSave();
+      pruneSelection(next.objects);
       get().logMsg('Redo.', 'info');
     },
 
@@ -575,6 +700,270 @@ export const useGa1a = create<Ga1aState>((set, get) => {
       if (!chk || !active) return;
       withHistory(`Restored checkpoint “${chk.label}” (undo returns here).`, () =>
         mutateActive((p) => ({ ...p, objects: cloneObjects(chk.objects) })));
+    },
+
+    patchObjects: (ids, patch, opts) => {
+      if (!ids.length) return;
+      if (!guardEdit('Edit objects')) return;
+      if (opts?.commit !== false) get().beginHistory();
+      const idSet = new Set(ids);
+      mutateActive((pr) => ({
+        ...pr,
+        objects: pr.objects.map((o) => {
+          if (!idSet.has(o.id) || o.locked) return o;
+          const applied = typeof patch === 'function' ? patch(o) : patch;
+          const next: SceneObject = { ...o, ...applied };
+          if (applied.size) next.size = normalizeSize(o.kind, applied.size);
+          if (applied.scale) next.scale = applied.scale.map((v) => Math.min(50, Math.max(0.01, Number.isFinite(v) ? v : 1))) as Vec3;
+          if (applied.position) next.position = applied.position.map((v, i) => (Number.isFinite(v) ? v : o.position[i])) as Vec3;
+          if (applied.rotationDeg) next.rotationDeg = applied.rotationDeg.map((v) => (Number.isFinite(v) ? v : 0)) as Vec3;
+          return next;
+        }),
+      }));
+    },
+
+    deleteObjects: (ids) => {
+      if (!ids.length || !guardEdit('Delete objects')) return;
+      const active = activeProjectNow();
+      const deletable = ids.filter((id) => { const o = active?.objects.find((x) => x.id === id); return o && !o.locked; });
+      const lockedCount = ids.length - deletable.length;
+      if (!deletable.length) { get().logMsg('Nothing deleted (locked or already gone).', 'warn'); return; }
+      withHistory(`Deleted ${deletable.length} object(s)${lockedCount ? ` (${lockedCount} locked kept)` : ''}.`, () =>
+        mutateActive((pr) => ({ ...pr, objects: pr.objects.filter((o) => !deletable.includes(o.id)) })));
+      pruneSelection(activeProjectNow()?.objects ?? []);
+    },
+
+    duplicateObjects: (ids) => {
+      if (!ids.length || !guardEdit('Duplicate objects')) return [];
+      const active = activeProjectNow();
+      if (!active) return [];
+      const copies: SceneObject[] = [];
+      for (const id of ids) {
+        const src = active.objects.find((o) => o.id === id);
+        if (!src) continue;
+        copies.push({ ...cloneObjects([src])[0], id: createId('obj'), name: `${src.name} copy`, position: [src.position[0] + 0.8, src.position[1], src.position[2] + 0.8] as Vec3, locked: false });
+      }
+      if (!copies.length) return [];
+      withHistory(`Duplicated ${copies.length} object(s).`, () => mutateActive((pr) => ({ ...pr, objects: [...pr.objects, ...copies] })));
+      set({ selectedIds: copies.map((c) => c.id), selectedId: copies[copies.length - 1].id });
+      return copies.map((c) => c.id);
+    },
+
+    groupObjects: (ids, name) => {
+      const targets = ids.length ? ids : get().selectedIds;
+      if (targets.length < 2 || !guardEdit('Group objects')) return;
+      const gid = `${(name?.trim() || 'Group').slice(0, 40)}::${Math.random().toString(36).slice(2, 8)}`;
+      const idSet = new Set(targets);
+      withHistory(`Grouped ${targets.length} objects as “${groupLabel(gid)}”.`, () =>
+        mutateActive((pr) => ({ ...pr, objects: pr.objects.map((o) => (idSet.has(o.id) && !o.locked ? { ...o, groupId: gid } : o)) })));
+    },
+
+    ungroupObjects: (ids) => {
+      if (!guardEdit('Ungroup objects')) return;
+      const active = activeProjectNow();
+      const idSet = new Set(ids.length ? ids : get().selectedIds);
+      const groups = new Set<string>();
+      for (const o of active?.objects ?? []) if (idSet.has(o.id) && o.groupId) groups.add(o.groupId);
+      if (!groups.size) { get().logMsg('Selected objects are not in a group.', 'warn'); return; }
+      withHistory(`Ungrouped ${[...groups].map(groupLabel).join(', ')}.`, () =>
+        mutateActive((pr) => ({ ...pr, objects: pr.objects.map((o) => (o.groupId && groups.has(o.groupId) ? { ...o, groupId: undefined } : o)) })));
+    },
+
+    alignSelected: (mode) => {
+      if (!guardEdit('Align objects')) return;
+      const active = activeProjectNow();
+      const sel = (active?.objects ?? []).filter((o) => get().selectedIds.includes(o.id) && !o.locked);
+      if (sel.length < 2) { get().logMsg('Select at least 2 unlocked objects to align.', 'warn'); return; }
+      const positions = alignPositions(sel, mode);
+      withHistory(`Aligned ${sel.length} objects (${mode}).`, () =>
+        mutateActive((pr) => ({ ...pr, objects: pr.objects.map((o) => (positions.has(o.id) ? { ...o, position: positions.get(o.id)! } : o)) })));
+    },
+
+    distributeSelected: (axis) => {
+      if (!guardEdit('Distribute objects')) return;
+      const active = activeProjectNow();
+      const sel = (active?.objects ?? []).filter((o) => get().selectedIds.includes(o.id) && !o.locked);
+      if (sel.length < 3) { get().logMsg('Select at least 3 unlocked objects to distribute.', 'warn'); return; }
+      const positions = distributePositions(sel, axis);
+      withHistory(`Distributed ${sel.length} objects along ${'XYZ'[axis]}.`, () =>
+        mutateActive((pr) => ({ ...pr, objects: pr.objects.map((o) => (positions.has(o.id) ? { ...o, position: positions.get(o.id)! } : o)) })));
+    },
+
+    explodeSelected: () => {
+      if (!guardEdit('Explode assembly')) return;
+      const active = activeProjectNow();
+      if (!active) return;
+      let sel = active.objects.filter((o) => get().selectedIds.includes(o.id) && !o.locked);
+      if (sel.length < 2) {
+        const primary = active.objects.find((o) => o.id === get().selectedId);
+        if (primary?.groupId) sel = active.objects.filter((o) => o.groupId === primary.groupId && !o.locked);
+      }
+      if (sel.length < 2) { get().logMsg('Select 2+ objects (or one grouped part) to explode the assembly. Undo re-assembles.', 'warn'); return; }
+      const cx = sel.reduce((n, o) => n + o.position[0], 0) / sel.length;
+      const cz = sel.reduce((n, o) => n + o.position[2], 0) / sel.length;
+      const cy = sel.reduce((n, o) => n + o.position[1], 0) / sel.length;
+      withHistory(`Exploded assembly of ${sel.length} parts (undo re-assembles).`, () =>
+        mutateActive((pr) => ({
+          ...pr,
+          objects: pr.objects.map((o) => {
+            if (!sel.some((x) => x.id === o.id)) return o;
+            const dx = o.position[0] - cx, dz = o.position[2] - cz, dy = o.position[1] - cy;
+            const dist = Math.hypot(dx, dz);
+            const push = 0.55 + dist * 0.3;
+            return { ...o, position: [o.position[0] + (dist > 1e-6 ? (dx / dist) * push : push), o.position[1] + Math.abs(dy) * 0.18 + 0.08, o.position[2] + (dist > 1e-6 ? (dz / dist) * push : 0)] as Vec3 };
+          }),
+        })));
+    },
+
+    addSketch: (sketch) => {
+      if (!guardEdit('Add sketch entity')) return '';
+      const copy: SketchEntity = { ...sketch, id: createId('sk'), points: sketch.points.map((pt) => ({ ...pt })), constraints: (sketch.constraints ?? []).map((c) => ({ ...c })) };
+      withHistory(`Added sketch ${copy.name}.`, () =>
+        mutateActive((pr) => ({ ...pr, sketches: [...(pr.sketches ?? []), copy] })));
+      return copy.id;
+    },
+
+    addSketchesBatch: (sketches, label) => {
+      if (!sketches.length || !guardEdit('Import sketches')) return;
+      const copies = sketches.map((sk) => ({ ...sk, id: createId('sk'), points: sk.points.map((pt) => ({ ...pt })), constraints: (sk.constraints ?? []).map((c) => ({ ...c })) }));
+      withHistory(label, () => mutateActive((pr) => ({ ...pr, sketches: [...(pr.sketches ?? []), ...copies] })));
+    },
+
+    patchSketch: (id, patch, opts) => {
+      if (!guardEdit('Edit sketch entity')) return;
+      if (opts?.commit !== false) get().beginHistory();
+      mutateActive((pr) => ({ ...pr, sketches: (pr.sketches ?? []).map((sk) => (sk.id === id ? { ...sk, ...patch } : sk)) }));
+    },
+
+    deleteSketch: (id) => {
+      if (!guardEdit('Delete sketch entity')) return;
+      withHistory('Deleted sketch entity (undo to restore).', () =>
+        mutateActive((pr) => ({ ...pr, sketches: (pr.sketches ?? []).filter((sk) => sk.id !== id) })));
+    },
+
+    extrudeSketchById: (id, heightM = 0.6) => {
+      if (!guardEdit('Extrude sketch')) return;
+      const sk = (activeProjectNow()?.sketches ?? []).find((x) => x.id === id);
+      if (!sk) return;
+      const obj = extrudeSketch(sk, heightM);
+      if (!obj) { get().logMsg(`“${sk.name}” (${sk.kind}) cannot be extruded — use a rectangle or circle sketch.`, 'warn'); return; }
+      withHistory(`Extruded “${sk.name}” to ${obj.name} (${heightM} m assumed height).`, () =>
+        mutateActive((pr) => ({ ...pr, objects: [...pr.objects, obj] })));
+      set({ selectedId: obj.id, selectedIds: [obj.id] });
+    },
+
+    addMeasurement: (a, b, label) => {
+      mutateActive((pr) => ({ ...pr, measurements: [...(pr.measurements ?? []), { id: createId('msr'), label: label?.trim() || 'Measure', a: [...a] as Vec3, b: [...b] as Vec3, createdAt: new Date().toISOString() }] }));
+    },
+
+    deleteMeasurement: (id) => {
+      mutateActive((pr) => ({ ...pr, measurements: (pr.measurements ?? []).filter((m) => m.id !== id) }));
+    },
+
+    addLevel: (name, elevation) => {
+      if (!guardEdit('Add level')) return;
+      const lvl: ProjectLevel = { id: createId('lvl'), name: name.trim() || 'Level', elevation: Number.isFinite(elevation) ? elevation : 0 };
+      mutateActive((pr) => ({ ...pr, levels: [...(pr.levels ?? []), lvl].sort((x, y) => x.elevation - y.elevation) }));
+      set({ activeLevelId: lvl.id });
+      get().logMsg(`Level “${lvl.name}” at ${lvl.elevation.toFixed(2)} m is now active for studio tools.`, 'success');
+    },
+
+    patchLevel: (id, patch) => {
+      if (!guardEdit('Edit level')) return;
+      mutateActive((pr) => ({ ...pr, levels: (pr.levels ?? []).map((l) => (l.id === id ? { ...l, ...patch } : l)).sort((x, y) => x.elevation - y.elevation) }));
+    },
+
+    deleteLevel: (id) => {
+      const levels = activeProjectNow()?.levels ?? [];
+      if (levels.length <= 1) { get().logMsg('Keep at least one level.', 'warn'); return; }
+      if (!guardEdit('Delete level')) return;
+      mutateActive((pr) => ({ ...pr, levels: (pr.levels ?? []).filter((l) => l.id !== id) }));
+      if (get().activeLevelId === id) set({ activeLevelId: levels.find((l) => l.id !== id)?.id ?? 'level-0' });
+    },
+
+    addComment: (body, objectId) => {
+      const text = body.trim();
+      if (!text) return;
+      if (!canPerform(get().collabRole, 'comment')) { get().logMsg(`Your role (${get().collabRole}) cannot comment.`, 'warn'); return; }
+      const comment: ProjectComment = {
+        id: createId('cm'), objectId: objectId ?? get().selectedId, author: get().user?.email ?? 'Guest (local)',
+        body: text.slice(0, 2000), resolved: false, createdAt: new Date().toISOString(),
+      };
+      mutateActive((pr) => ({ ...pr, comments: [...(pr.comments ?? []), comment] }));
+      get().logMsg(objectId || get().selectedId ? 'Comment added on the selected object.' : 'Comment added to the project.', 'success');
+    },
+
+    toggleCommentResolved: (id) => {
+      if (!canPerform(get().collabRole, 'comment')) { get().logMsg('Your role cannot update comments.', 'warn'); return; }
+      mutateActive((pr) => ({ ...pr, comments: (pr.comments ?? []).map((c) => (c.id === id ? { ...c, resolved: !c.resolved } : c)) }));
+    },
+
+    deleteComment: (id) => {
+      if (!canPerform(get().collabRole, 'manage') && !canPerform(get().collabRole, 'comment')) return;
+      mutateActive((pr) => ({ ...pr, comments: (pr.comments ?? []).filter((c) => c.id !== id) }));
+    },
+
+    addShareLink: (role, label) => {
+      if (!canPerform(get().collabRole, 'share')) { get().logMsg('Only the owner can create share links.', 'warn'); return; }
+      const link: ShareLink = { id: createId('shr'), role, label: label?.trim() || `${role} link`, createdAt: new Date().toISOString() };
+      mutateActive((pr) => ({ ...pr, sharing: [...(pr.sharing ?? []), link] }));
+      get().logMsg(`Share link created (${role}). Anyone opening it joins with ${role} access, stored in this project file.`, 'success');
+    },
+
+    removeShareLink: (id) => {
+      if (!canPerform(get().collabRole, 'share')) return;
+      mutateActive((pr) => ({ ...pr, sharing: (pr.sharing ?? []).filter((l) => l.id !== id) }));
+    },
+
+    beginPresence: () => {
+      get().endPresence();
+      const projectId = get().activeId;
+      if (!projectId) return;
+      const selfState = () => ({
+        id: get().user?.id ?? TAB_ID,
+        name: get().user?.email ?? 'Guest tab',
+        role: get().collabRole,
+        selectedId: get().selectedId,
+        at: Date.now(),
+      });
+      const mergeCloud = (raw: { id: string; name: string; role: string; selectedId: string | null; at: number }[]) => {
+        const peers: PresencePeer[] = raw.map((p) => ({ id: p.id, name: p.name, role: (['owner', 'editor', 'reviewer', 'viewer'].includes(p.role) ? p.role : 'viewer') as AccessRole, selectedId: p.selectedId, at: p.at }));
+        set((s) => ({ peers: mergePresence([...peers, ...s.peers], get().user?.id ?? TAB_ID) }));
+      };
+      // Cross-device: Supabase Realtime (when signed in + configured).
+      if (get().user && isSupabaseConfigured) {
+        presenceHandle = joinProjectPresence(projectId, selfState(), mergeCloud);
+      }
+      // Cross-tab (same browser): BroadcastChannel heartbeat.
+      try {
+        if (typeof BroadcastChannel !== 'undefined') {
+          presenceChannel = new BroadcastChannel('ga1a-presence-v1');
+          presenceChannel.onmessage = (ev) => {
+            const d = ev.data as { projectId?: string; peer?: PresencePeer } | null;
+            if (!d || d.projectId !== get().activeId || !d.peer) return;
+            set((s) => ({ peers: mergePresence([...s.peers, d.peer!], get().user?.id ?? TAB_ID) }));
+          };
+          const beat = () => { try { presenceChannel?.postMessage({ projectId: get().activeId, peer: selfState() }); } catch { /* closed */ } };
+          beat();
+          presenceTimer = setInterval(beat, 3000);
+        }
+      } catch { presenceChannel = null; }
+    },
+
+    updatePresence: () => {
+      const state = { id: get().user?.id ?? TAB_ID, name: get().user?.email ?? 'Guest tab', role: get().collabRole, selectedId: get().selectedId, at: Date.now() };
+      try { presenceHandle?.update(state); } catch { /* best effort */ }
+      try { presenceChannel?.postMessage({ projectId: get().activeId, peer: state }); } catch { /* best effort */ }
+    },
+
+    endPresence: () => {
+      try { presenceHandle?.leave(); } catch { /* best effort */ }
+      presenceHandle = null;
+      try { presenceChannel?.close(); } catch { /* best effort */ }
+      presenceChannel = null;
+      if (presenceTimer) clearInterval(presenceTimer);
+      presenceTimer = null;
+      if (get().peers.length) set({ peers: [] });
     },
 
     setAuthOpen: (authOpen) => set({ authOpen }),
