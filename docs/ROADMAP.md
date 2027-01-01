@@ -19,9 +19,9 @@ Mirrors the spec §15 phases. Live tracking: Linear project **GA1A**
 
 1. **OCCT spike** (OMN-122) → ADR-0002: licensing verdict, WASM vs worker, STEP AP242
    round-trip on the mechanical template. Gates all "precise CAD" claims.
-2. **Verify first CI E2E run + browser sign-up** (OMN-121 follow-up): the Playwright
-   suite runs in GitHub Actions; Supabase email sign-up needs one real-browser check
-   (sandbox egress blocks `*.supabase.co`).
+2. **Browser sign-up live check** (OMN-121 follow-up): Playwright CI is verified
+   green (run 53134621341); Supabase email sign-up still needs one real-browser
+   check (sandbox egress blocks `*.supabase.co`).
 3. **Format licensing pass**: DWG/RVT/USD/IGES evaluation before any implementation;
    LLM tool-calling spike under the existing preview/confirm/undo contract.
 

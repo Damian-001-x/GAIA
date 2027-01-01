@@ -16,7 +16,9 @@ go-live). Legend:
   → save and reload, now also across devices via cloud sync).
 - **§20 first-release acceptance (15 criteria): 15 met** (#13 closed by the
   unit + DOM-journey suites locally (79 tests) and the Playwright browser
-  suite wired into GitHub Actions CI (OMN-121); first CI run is on this push).
+  suite wired into GitHub Actions CI (OMN-121); CI run 53134621341 green
+  (unit + Playwright E2E) after spec fixes `0e05ca5` and the deep-link
+  reload fix `b5620c2` it exposed).
 - **§14.2 MVP checklist (37 items): all ✅/🟡-closed** — the four former ❌
   (sketch entities, group/ungroup, GLB export OMN-123, browser E2E OMN-121)
   are built in the gap-closure tranche below; remaining 🟡 items are the
