@@ -112,7 +112,7 @@ test('admin console loads at #/admin with auth self-check and AI configuration',
   await page.goto('/#/admin');
   await expect(page.getByText('auth self-check')).toBeVisible();
   await expect(page.getByText('Local projects', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: /AI configuration/ }).click();
+  await page.getByRole('button', { name: 'AI configuration', exact: true }).click();
   await expect(page.getByText(/bring your own key/i)).toBeVisible();
   await expect(page.getByText('Task bindings')).toBeVisible();
 });
