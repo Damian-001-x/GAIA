@@ -14,9 +14,12 @@ describe('buildObj', () => {
     expect(obj).toContain('Kd 0.220');
     const vertices = obj.split('\n').filter((l) => l.startsWith('v '));
     const faces = obj.split('\n').filter((l) => l.startsWith('f '));
-    // A box tessellates to 12 triangles / 36 corner vertices.
-    expect(vertices).toHaveLength(36);
-    expect(faces).toHaveLength(12);
+    // Boxes now tessellate as rounded boxes (bevelled edges), so counts are
+    // structural rather than exact: non-indexed corners, 3 vertices/face,
+    // and strictly more triangles than a plain 12-triangle box.
+    expect(vertices.length).toBeGreaterThan(36);
+    expect(faces.length).toBeGreaterThan(12);
+    expect(faces.length * 3).toBe(vertices.length);
     expect(faces[0]).toContain('//');
   });
 
@@ -29,9 +32,12 @@ describe('buildObj', () => {
     expect(obj).toContain('o Shown');
     expect(obj).not.toContain('o Secret');
     expect(obj).toContain('o Second');
-    const secondFaces = obj.split('\n').filter((l) => l.startsWith('f ')).slice(12);
-    // Second box starts after the first box's 36 vertices → first index is 37.
-    expect(secondFaces[0]).toMatch(/^f 37\/\/37 /);
+    const lines = obj.split('\n');
+    const secondGroupAt = lines.findIndex((l) => l === 'o Second');
+    const firstVerts = lines.slice(0, secondGroupAt).filter((l) => l.startsWith('v ')).length;
+    const secondFaces = lines.slice(secondGroupAt).filter((l) => l.startsWith('f '));
+    // Second box starts after the first box's vertices → indices offset by that count.
+    expect(secondFaces[0]).toMatch(new RegExp(`^f ${firstVerts + 1}//${firstVerts + 1} `));
   });
 });
 

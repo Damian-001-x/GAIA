@@ -23,15 +23,18 @@ export interface EnvironmentMeta {
   id: EnvId; name: string; description: string;
   skyTop: string; skyBottom: string; ground: string; fog: string;
   sunColor: string; sunIntensity: number; hemiIntensity: number;
+  /** Image-based-lighting strength (scene.environmentIntensity) per context:
+   *  a bright studio reflects strongly; night barely at all. */
+  envMapIntensity: number;
 }
 
 export const ENVIRONMENTS: EnvironmentMeta[] = [
-  { id: 'studio', name: 'Studio', description: 'Neutral production-studio backdrop', skyTop: '#0d1626', skyBottom: '#070b12', ground: '#111827', fog: '#0b0f16', sunColor: '#ffffff', sunIntensity: 2.4, hemiIntensity: 1.1 },
-  { id: 'outdoor', name: 'Outdoor · day', description: 'Grass, trees and open sky', skyTop: '#5ea9e6', skyBottom: '#cfe8f7', ground: '#3f7a3a', fog: '#bcd9ea', sunColor: '#fff3d6', sunIntensity: 2.6, hemiIntensity: 1.25 },
-  { id: 'city', name: 'City', description: 'Asphalt ground with surrounding blocks', skyTop: '#7d93ad', skyBottom: '#d7dee6', ground: '#3a3f47', fog: '#aeb9c4', sunColor: '#ffffff', sunIntensity: 2.1, hemiIntensity: 1.05 },
-  { id: 'desert', name: 'Desert', description: 'Sand, dunes and warm haze', skyTop: '#e8a558', skyBottom: '#f7ddae', ground: '#d9b77c', fog: '#eec98f', sunColor: '#ffd9a0', sunIntensity: 2.8, hemiIntensity: 0.95 },
-  { id: 'snow', name: 'Snowfield', description: 'Snow ground and pines', skyTop: '#9db8d2', skyBottom: '#eef3f8', ground: '#e8eef4', fog: '#dde7f0', sunColor: '#ffffff', sunIntensity: 2.2, hemiIntensity: 1.35 },
-  { id: 'night', name: 'Night', description: 'Dark sky, stars and city silhouettes', skyTop: '#05081a', skyBottom: '#16204a', ground: '#1a2233', fog: '#0d1430', sunColor: '#9db8ff', sunIntensity: 0.85, hemiIntensity: 0.45 },
+  { id: 'studio', name: 'Studio', description: 'Neutral production-studio backdrop', skyTop: '#0d1626', skyBottom: '#070b12', ground: '#111827', fog: '#0b0f16', sunColor: '#ffffff', sunIntensity: 2.4, hemiIntensity: 1.1, envMapIntensity: 0.55 },
+  { id: 'outdoor', name: 'Outdoor · day', description: 'Grass, trees and open sky', skyTop: '#5ea9e6', skyBottom: '#cfe8f7', ground: '#3f7a3a', fog: '#bcd9ea', sunColor: '#fff3d6', sunIntensity: 2.6, hemiIntensity: 1.25, envMapIntensity: 0.35 },
+  { id: 'city', name: 'City', description: 'Asphalt ground with surrounding blocks', skyTop: '#7d93ad', skyBottom: '#d7dee6', ground: '#3a3f47', fog: '#aeb9c4', sunColor: '#ffffff', sunIntensity: 2.1, hemiIntensity: 1.05, envMapIntensity: 0.4 },
+  { id: 'desert', name: 'Desert', description: 'Sand, dunes and warm haze', skyTop: '#e8a558', skyBottom: '#f7ddae', ground: '#d9b77c', fog: '#eec98f', sunColor: '#ffd9a0', sunIntensity: 2.8, hemiIntensity: 0.95, envMapIntensity: 0.3 },
+  { id: 'snow', name: 'Snowfield', description: 'Snow ground and pines', skyTop: '#9db8d2', skyBottom: '#eef3f8', ground: '#e8eef4', fog: '#dde7f0', sunColor: '#ffffff', sunIntensity: 2.2, hemiIntensity: 1.35, envMapIntensity: 0.5 },
+  { id: 'night', name: 'Night', description: 'Dark sky, stars and city silhouettes', skyTop: '#05081a', skyBottom: '#16204a', ground: '#1a2233', fog: '#0d1430', sunColor: '#9db8ff', sunIntensity: 0.85, hemiIntensity: 0.45, envMapIntensity: 0.12 },
 ];
 
 export function environmentById(id?: string): EnvironmentMeta {

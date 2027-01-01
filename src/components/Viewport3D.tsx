@@ -1,11 +1,12 @@
 import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type { EnvId, SceneObject, Vec3 } from '../lib/domain';
 import { dimensions, environmentById } from '../lib/domain';
 import { createRng } from '../lib/generator';
 import { primitiveGeometry } from '../lib/geometry3d';
-import { profileForObject } from '../lib/materials';
+import { profileForObject, type MaterialProfile } from '../lib/materials';
 import { canPerform } from '../lib/collab';
 
 /** Procedural near-white micro-textures (Realism Guide §9.3): speckle for
@@ -48,6 +49,15 @@ function microTexture(kind: 'speckle' | 'grain' | 'brushed'): THREE.CanvasTextur
   tex.colorSpace = THREE.SRGBColorSpace;
   textureCache.set(kind, tex);
   return tex;
+}
+
+/** Surface maps for a material profile: the same procedural micro-texture
+ *  tints (map) and relieves (bumpMap) the surface, so concrete grain/timber
+ *  fibre/brushed metal read under moving light instead of flat colour. */
+function profileSurface(prof: MaterialProfile): { map: THREE.Texture | null; bumpMap: THREE.Texture | null; bumpScale: number } {
+  if (prof.texture === 'none' || prof.texture === 'smooth') return { map: null, bumpMap: null, bumpScale: 0 };
+  const tex = microTexture(prof.texture);
+  return { map: tex, bumpMap: tex, bumpScale: prof.texture === 'speckle' ? 0.05 : prof.texture === 'grain' ? 0.03 : 0.012 };
 }
 import { useGa1a, type CameraView } from '../lib/store';
 import { downloadFile } from '../lib/exporters';
@@ -130,6 +140,15 @@ export default function Viewport3D({ objects, selectedId, selectedIds, showGrid,
     host.appendChild(renderer.domElement);
     renderer.domElement.style.touchAction = 'none';
 
+    // Image-based lighting: without an environment map, per-profile
+    // envMapIntensity is a no-op and metals/glass render flat. A neutral
+    // room HDRI approximation, PMREM-filtered; strength is per-environment
+    // (scene.environmentIntensity, set in the environment effect below).
+    // Procedural lighting only — no external HDR asset is fetched.
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    pmrem.dispose();
+
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
@@ -155,7 +174,7 @@ export default function Viewport3D({ objects, selectedId, selectedIds, showGrid,
 
     const ground = new THREE.Mesh(
       new THREE.CircleGeometry(30, 64),
-      new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.95, metalness: 0.05 }),
+      new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.95, metalness: 0.05, envMapIntensity: 0.35 }),
     );
     ground.rotation.x = -Math.PI / 2;
     ground.receiveShadow = true;
@@ -414,7 +433,7 @@ export default function Viewport3D({ objects, selectedId, selectedIds, showGrid,
             roughness: prof0.roughness, metalness: prof0.metalness,
             transparent: prof0.transparent, opacity: prof0.opacity,
             envMapIntensity: prof0.envMapIntensity,
-            map: prof0.texture === 'none' || prof0.texture === 'smooth' ? null : microTexture(prof0.texture),
+            ...profileSurface(prof0),
           }),
         );
         engine.matSigs.set(o.id, `${prof0.id}:${prof0.texture}`);
@@ -444,7 +463,10 @@ export default function Viewport3D({ objects, selectedId, selectedIds, showGrid,
         mat.transparent = prof.transparent;
         mat.opacity = prof.opacity;
         mat.envMapIntensity = prof.envMapIntensity;
-        mat.map = prof.texture === 'none' || prof.texture === 'smooth' ? null : microTexture(prof.texture);
+        const surf = profileSurface(prof);
+        mat.map = surf.map;
+        mat.bumpMap = surf.bumpMap;
+        mat.bumpScale = surf.bumpScale;
         mat.needsUpdate = true;
       }
       const isSelected = o.id === selectedId || selectedIdsRef.current.includes(o.id);
@@ -553,6 +575,7 @@ export default function Viewport3D({ objects, selectedId, selectedIds, showGrid,
       scene.background = tex;
     }
     if (scene.fog) scene.fog.color.set(meta.fog);
+    scene.environmentIntensity = meta.envMapIntensity;
     sun.color.set(meta.sunColor);
     sun.intensity = meta.sunIntensity;
     sun.castShadow = shadows;

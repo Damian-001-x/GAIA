@@ -77,6 +77,29 @@ export function profileForMaterial(materialLabel: string, explicitId?: string): 
   return MATERIAL_PROFILES.generic;
 }
 
+/** Part-name → profile fallbacks for parts whose material label is the
+ *  generic placeholder (most generated/template parts). Name inference only —
+ *  kept local to avoid a materials↔realism import cycle. Visual starting
+ *  points, always labelled Estimated in the UI. */
+const PART_NAME_RULES: [RegExp, MaterialProfileId][] = [
+  [/windshield|windscreen|window|glazing|canopy glass/i, 'glass'],
+  [/wheel|tyre|tire/i, 'tyre'],
+  [/slab|plinth|footing|foundation|floor deck|ground pad|apron/i, 'concrete'],
+  [/ground|terrain|plaza|paving|pathway/i, 'concrete'],
+  [/brick|blockwork|masonry|chimney/i, 'masonry'],
+  [/timber|decking|plywood|wood/i, 'timber'],
+  [/fuselage|hull/i, 'aluminium'],
+  [/engine|motor|nacelle|gearbox|drivetrain/i, 'steel'],
+  [/tank|reservoir|vessel|silo/i, 'steel'],
+  [/column|pillar|pier|beam|joist|rafter|truss|chassis|frame|mast/i, 'steel'],
+  [/blade|sail|wing|rotor|fan/i, 'composite'],
+  [/solar panel|pv panel/i, 'glass'],
+  [/seat|cushion|upholstery|mattress/i, 'fabric'],
+  [/lamp|beacon|light fitting|lantern/i, 'lamp'],
+  [/wall|partition|roof|door|gate|panel|body|shell|enclosure|housing/i, 'painted'],
+  [/steps?|stair|ladder/i, 'steel'],
+];
+
 export function profileForObject(o: Pick<SceneObject, 'material' | 'materialProfile' | 'name'>): MaterialProfile {
   if (o.materialProfile && MATERIAL_PROFILES[o.materialProfile as MaterialProfileId]) {
     return MATERIAL_PROFILES[o.materialProfile as MaterialProfileId];
@@ -86,6 +109,7 @@ export function profileForObject(o: Pick<SceneObject, 'material' | 'materialProf
   // Unassigned/generic material label: fall back to the object's name so a
   // part called "Steel frame" or "Oak table" gets a sensible starting profile.
   for (const [re, id] of RULES) if (re.test(o.name ?? '')) return MATERIAL_PROFILES[id];
+  for (const [re, id] of PART_NAME_RULES) if (re.test(o.name ?? '')) return MATERIAL_PROFILES[id];
   return fromMaterial;
 }
 

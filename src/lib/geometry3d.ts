@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import type { PrimitiveKind, SceneObject, Vec3 } from './domain';
 
 /**
@@ -11,7 +12,13 @@ export function primitiveGeometry(kind: PrimitiveKind, size: Vec3, segments = 28
   const [a, b, c] = size;
   const seg = Math.max(6, Math.min(48, Math.round(segments)));
   switch (kind) {
-    case 'box': return new THREE.BoxGeometry(a, b, c);
+    case 'box': {
+      // Slightly softened edges catch highlights like real parts (Universal
+      // Realism visual tier) instead of razor-sharp CG boxes. Radius is
+      // capped by the thinnest dimension so slabs/doors stay valid.
+      const r = Math.max(0.001, Math.min(0.03, Math.min(a, b, c) * 0.12));
+      return new RoundedBoxGeometry(Math.max(a, r * 2.01), Math.max(b, r * 2.01), Math.max(c, r * 2.01), 2, r);
+    }
     case 'sphere': return new THREE.SphereGeometry(a / 2, seg, Math.max(8, Math.round(seg * 0.7)));
     case 'cylinder': return new THREE.CylinderGeometry(a / 2, a / 2, b, seg);
     case 'cone': return new THREE.ConeGeometry(a / 2, b, seg);
