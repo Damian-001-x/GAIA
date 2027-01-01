@@ -16,6 +16,7 @@ import {
   signOutUser, signUpWithEmail, updatePassword, upsertCloudProject, type AuthResult, type CloudUser,
 } from './cloud';
 import { isSupabaseConfigured } from './supabase';
+import { loadAiConfig, saveAiConfig as writeAiConfig, type AiConfig } from './aiConfig';
 
 const PROJECTS_KEY = 'ga1a.projects.v1';
 const UI_KEY = 'ga1a.ui.v1';
@@ -95,6 +96,8 @@ interface Ga1aState {
   measureMode: boolean;
   /** True between landing from a password-reset email and setting a new password. */
   passwordRecovery: boolean;
+  /** BYOK AI provider registry + task bindings (keys stay in this browser). */
+  aiConfig: AiConfig;
 
   init: () => Promise<void>;
   setAuthOpen: (v: boolean) => void;
@@ -104,6 +107,13 @@ interface Ga1aState {
   resetPasswordUser: (email: string) => Promise<AuthResult>;
   setNewPassword: (password: string) => Promise<AuthResult>;
   clearPasswordRecovery: () => void;
+  setAiConfig: (cfg: AiConfig) => void;
+  /** Admin console: replace one project's data (post-repair), keeping selection sane. */
+  replaceProjectData: (project: Ga1aProject) => void;
+  /** Admin console: restore projects from a backup (same-id projects are overwritten). */
+  importProjectsBatch: (projects: Ga1aProject[]) => number;
+  /** Admin console danger zone: clear the local workspace (backup first!). */
+  resetLocalWorkspace: () => void;
   signOut: () => Promise<void>;
   syncNow: () => Promise<void>;
   requestScreenshot: () => void;
@@ -361,6 +371,7 @@ export const useGa1a = create<Ga1aState>((set, get) => {
     peers: [],
     measureMode: false,
     passwordRecovery: false,
+    aiConfig: loadAiConfig(),
 
     init: () => {
       if (initPromise) return initPromise;
@@ -991,6 +1002,40 @@ export const useGa1a = create<Ga1aState>((set, get) => {
       return res;
     },
     clearPasswordRecovery: () => set({ passwordRecovery: false }),
+    setAiConfig: (cfg) => {
+      writeAiConfig(cfg);
+      set({ aiConfig: cfg });
+    },
+    replaceProjectData: (project) => {
+      set((s) => ({ projects: s.projects.map((x) => (x.id === project.id ? project : x)) }));
+      if (get().activeId === project.id) pruneSelection(project.objects);
+      dirtyCloudIds.add(project.id);
+      scheduleSave();
+      get().logMsg(`“${project.name}” updated (admin repair).`, 'success');
+    },
+    importProjectsBatch: (incoming) => {
+      const byId = new Map(get().projects.map((x) => [x.id, x]));
+      for (const proj of incoming) {
+        byId.set(proj.id, proj);
+        dirtyCloudIds.add(proj.id);
+      }
+      set({ projects: [...byId.values()] });
+      scheduleSave();
+      get().logMsg(`Restored ${incoming.length} project(s) from backup (same-id projects overwritten).`, 'success');
+      return incoming.length;
+    },
+    resetLocalWorkspace: () => {
+      const hadUser = Boolean(get().user);
+      get().projects.forEach((proj) => { deletedCloudIds.add(proj.id); dirtyCloudIds.delete(proj.id); });
+      set({ projects: [], activeId: null, selectedId: null, selectedIds: [], past: [], future: [] });
+      get().persist();
+      get().logMsg(
+        hadUser
+          ? 'Local workspace reset. Cloud copies will be deleted on the next sync — restore from backup if that was a mistake.'
+          : 'Local workspace reset. This browser no longer holds any projects.',
+        'warn',
+      );
+    },
     signOut: async () => {
       await signOutUser();
       set({ user: null, cloudStatus: isSupabaseConfigured ? 'signed-out' : 'not-configured' });

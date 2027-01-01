@@ -46,6 +46,27 @@ review of the shipped client, **not** a formal audit or certification.
 - CI (`.github/workflows/ci.yml`) runs typecheck + unit tests + build +
   Playwright on every push/PR.
 
+## Admin console & BYOK AI keys (ADR-0003)
+
+- The admin console (`#/admin`) is open by default for the single-operator
+  deployment; the optional `VITE_ADMIN_EMAILS` allow-list is an
+  accident-prevention gate evaluated in the browser. It is **not** a
+  security boundary — Supabase RLS is. Anyone with the publishable key can
+  render the console code; they still cannot reach another account's rows.
+- AI provider keys (Admin → AI configuration) are stored only in
+  `localStorage` (`ga1a.ai.v1`), masked in the UI, stripped from backups,
+  diagnostics and config exports (`redactAiConfig()`), and sent only to the
+  operator-configured provider endpoint. Plain-HTTP non-localhost endpoints
+  are flagged with a warning at configuration time.
+- Residual: any script executing on the app origin could read those keys
+  from localStorage (inherent to browser key storage). Mitigations: strict
+  `esc()` discipline on every HTML sink, no third-party scripts, and
+  operator guidance to use scoped/limited keys. Remote AI output is always
+  rendered as text (React-escaped), never HTML.
+- Google OAuth is hidden unless `VITE_GOOGLE_OAUTH=true` because the
+  provider is not enabled on the project; password recovery completes via
+  an in-app set-password form after the `PASSWORD_RECOVERY` event.
+
 ## Known residuals / not yet done
 
 - No Content-Security-Policy or security headers are set in-repo (hosting
@@ -55,3 +76,5 @@ review of the shipped client, **not** a formal audit or certification.
   shared editing is modelled (roles in-file) but not yet enforced server-side
   for collaborators other than the owner.
 - Dependency lockfile is committed; keep `npm ci` in CI (no floating installs).
+- AI provider reachability depends on each provider's CORS/browser policy;
+  failures degrade to local behaviour with a labelled message.

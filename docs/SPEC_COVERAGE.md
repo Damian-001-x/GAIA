@@ -111,7 +111,9 @@ viewport screenshot, share-link copy** — §9.1's "early follow-up" OBJ is done
 |---|---|---|
 | Unit tests | ✅ | 45 tests (domain, generator, cloud merge/labels, exporters) |
 | Integration tests (persistence) | 🟡 | Round-trip/validation unit tests; no automated Supabase integration test |
-| Browser E2E tests | ✅ | Playwright suite in CI (OMN-121) + 79 local unit/DOM tests incl. full studio journey |
+| Browser E2E tests | ✅ | Playwright suite (7 specs) in CI (OMN-121) + 107 local unit/DOM tests incl. full studio journey and admin-console journey |
+| Admin console (management / repairs / maintenance) | ✅ | `#/admin`: health + auth self-check, project validate/scan/repair, cloud & account, diagnostics + AI triage, storage/backup/restore/reset (ADR-0003) |
+| AI configuration (BYOK models) | ✅ | Provider registry + per-task bindings (assistant/realism/repair/triage); keys localStorage-only + redacted on export; remote models advisory-only, deterministic local path still sole mutator |
 | Error reporting | 🟡 | In-app activity log + inline errors; no external reporting (Sentry not wired) |
 | Responsive behaviour | 🟡 | Stacked panels + mobile notice; desktop-first per §5.5 |
 | Security review | 🟡 | Owner-only RLS verified in DB, publishable-key-only client; no formal review document |

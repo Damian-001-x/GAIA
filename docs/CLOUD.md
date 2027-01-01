@@ -17,6 +17,14 @@ Verified via SQL: tables/columns/RLS/policies/bucket present; smoke
 user+project insert and cascade cleanup both behaved (REST-level smoke
 test not possible from the sandbox, whose network blocks `*.supabase.co`;
 the browser app connects directly).
+Auth users note (2027-01-01): `auth.users` holds 3 confirmed accounts, all
+predating GA1A (2026-08 / 2026-12) from X-01's previous app — GA1A's own
+`ga1a_*` tables were empty until first real sign-in from the browser app.
+Email sign-up config re-verified (provider on, sign-up open, auto-confirm
+ON); the admin console Overview (ga1a.vercel.app/#/admin) carries a live
+self-check for origin/Google/signed-in state. Password recovery completes
+in-app ("set new password" form). Google sign-in stays hidden until the
+Google provider is enabled in Supabase and `VITE_GOOGLE_OAUTH=true`.
 
 ## Reproducing / moving the backend (≈10 minutes)
 
@@ -27,7 +35,10 @@ the browser app connects directly).
    - `supabase/migrations/20270102000000_ga1a_cloud_local_id.sql`
 3. Auth → URL configuration:
    - Site URL: `https://ga1a.vercel.app`
-   - Redirect URLs: `https://ga1a.vercel.app/**`, `http://localhost:5173/**`
+   - Redirect URLs: `https://ga1a.vercel.app/**`, `http://localhost:5173/**`,
+     `http://localhost:4173/**`, the branch alias, and the preview wildcard
+     `https://**-damian-001-xs-projects.vercel.app/**` (added 2027-01-01 so
+     per-deployment preview origins complete auth redirects).
    - Optional for evaluation smoothness: Authentication → "Confirm email"
      **off**. Turn it back on for production.
    - Optional: enable Google provider for "Continue with Google"
