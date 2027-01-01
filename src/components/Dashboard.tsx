@@ -3,8 +3,8 @@ import {
   AlertTriangle, Box, Car, Copy, Cpu, Factory, FileJson, FolderOpen, Landmark, Package, Pin,
   Plane, Plus, Sparkles, Trash2, Building2, Wrench,
 } from 'lucide-react';
-import type { Ga1aProject, StudioId, UnitSystem } from '../lib/domain';
-import { STUDIOS, dimensions, studioById } from '../lib/domain';
+import type { EnvId, Ga1aProject, StudioId, UnitSystem } from '../lib/domain';
+import { ENVIRONMENTS, STUDIOS, dimensions, studioById } from '../lib/domain';
 import { useGa1a } from '../lib/store';
 
 const STUDIO_ICONS: Record<StudioId, typeof Box> = {
@@ -55,6 +55,7 @@ export default function Dashboard() {
   const [studio, setStudio] = useState<StudioId>('core');
   const [template, setTemplate] = useState<'blank' | StudioId>('core');
   const [units, setUnits] = useState<UnitSystem>('metric');
+  const [environment, setEnvironment] = useState<EnvId>('studio');
   const [query, setQuery] = useState('');
   const [renameId, setRenameId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
@@ -112,7 +113,7 @@ export default function Dashboard() {
           </div>
         </div>
 
-        <form className="create-card" onSubmit={(e) => { e.preventDefault(); createNewProject(name, studio, template, units); }}>
+        <form className="create-card" onSubmit={(e) => { e.preventDefault(); createNewProject(name, studio, template, units, environment); }}>
           <h2><Plus size={18} /> Create a project</h2>
           <label className="field"><span>Project name</span>
             <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Depot layout concept" maxLength={80} />
@@ -134,6 +135,11 @@ export default function Dashboard() {
               <button type="button" className={units === 'imperial' ? 'on' : ''} onClick={() => setUnits('imperial')}>Imperial · ft/in</button>
             </div>
           </div>
+          <label className="field"><span>Real-world environment</span>
+            <select value={environment} onChange={(e) => setEnvironment(e.target.value as EnvId)}>
+              {ENVIRONMENTS.map((e) => <option key={e.id} value={e.id}>{e.name} — {e.description}</option>)}
+            </select>
+          </label>
           <button className="btn primary big" type="submit"><Icon size={18} /> Create &amp; open studio</button>
           <p className="fineprint">Saved to this browser automatically. Connect Supabase (see README) to sync across devices.</p>
         </form>

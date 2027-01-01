@@ -3,11 +3,13 @@ import Dashboard from './components/Dashboard';
 import Studio from './components/Studio';
 import { useGa1a } from './lib/store';
 import { isSupabaseConfigured, SUPABASE_SETUP_HINT } from './lib/supabase';
+import { getCustomisation } from './lib/domain';
 
 const studioHash = (id: string) => `#/studio/${encodeURIComponent(id)}`;
 
 export default function App() {
   const activeId = useGa1a((s) => s.activeId);
+  const projects = useGa1a((s) => s.projects);
 
   useEffect(() => {
     useGa1a.getState().init();
@@ -51,5 +53,15 @@ export default function App() {
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, []);
 
-  return activeId ? <Studio /> : <Dashboard />;
+  const activeProject = activeId ? projects.find((p) => p.id === activeId) : undefined;
+  const cust = getCustomisation(activeProject ?? null);
+  return (
+    <div
+      className={`app-shell theme-${cust.theme} density-${cust.density}`}
+      data-theme={cust.theme}
+      style={{ ['--accent' as string]: cust.accent } as React.CSSProperties}
+    >
+      {activeId ? <Studio /> : <Dashboard />}
+    </div>
+  );
 }

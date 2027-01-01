@@ -15,6 +15,30 @@ export type StudioId =
   | 'automotive' | 'aerospace' | 'electrical' | 'industrial';
 export type UnitSystem = 'metric' | 'imperial';
 
+/** Visualisation environments (spec Phase: real-world context). Rendering-only:
+ *  environment geometry is scene context and is never part of model exports. */
+export type EnvId = 'studio' | 'outdoor' | 'city' | 'desert' | 'snow' | 'night';
+
+export interface EnvironmentMeta {
+  id: EnvId; name: string; description: string;
+  skyTop: string; skyBottom: string; ground: string; fog: string;
+  sunColor: string; sunIntensity: number; hemiIntensity: number;
+}
+
+export const ENVIRONMENTS: EnvironmentMeta[] = [
+  { id: 'studio', name: 'Studio', description: 'Neutral production-studio backdrop', skyTop: '#0d1626', skyBottom: '#070b12', ground: '#111827', fog: '#0b0f16', sunColor: '#ffffff', sunIntensity: 2.4, hemiIntensity: 1.1 },
+  { id: 'outdoor', name: 'Outdoor · day', description: 'Grass, trees and open sky', skyTop: '#5ea9e6', skyBottom: '#cfe8f7', ground: '#3f7a3a', fog: '#bcd9ea', sunColor: '#fff3d6', sunIntensity: 2.6, hemiIntensity: 1.25 },
+  { id: 'city', name: 'City', description: 'Asphalt ground with surrounding blocks', skyTop: '#7d93ad', skyBottom: '#d7dee6', ground: '#3a3f47', fog: '#aeb9c4', sunColor: '#ffffff', sunIntensity: 2.1, hemiIntensity: 1.05 },
+  { id: 'desert', name: 'Desert', description: 'Sand, dunes and warm haze', skyTop: '#e8a558', skyBottom: '#f7ddae', ground: '#d9b77c', fog: '#eec98f', sunColor: '#ffd9a0', sunIntensity: 2.8, hemiIntensity: 0.95 },
+  { id: 'snow', name: 'Snowfield', description: 'Snow ground and pines', skyTop: '#9db8d2', skyBottom: '#eef3f8', ground: '#e8eef4', fog: '#dde7f0', sunColor: '#ffffff', sunIntensity: 2.2, hemiIntensity: 1.35 },
+  { id: 'night', name: 'Night', description: 'Dark sky, stars and city silhouettes', skyTop: '#05081a', skyBottom: '#16204a', ground: '#1a2233', fog: '#0d1430', sunColor: '#9db8ff', sunIntensity: 0.85, hemiIntensity: 0.45 },
+];
+
+export function environmentById(id?: string): EnvironmentMeta {
+  return ENVIRONMENTS.find((e) => e.id === id) ?? ENVIRONMENTS[0];
+}
+
+
 export interface SceneObject {
   id: string;
   name: string;
@@ -39,6 +63,48 @@ export interface SceneObject {
   size: Vec3;
 }
 
+/** Full-system customisation, stored inside the project file so a shared
+ *  .ga1a carries its presentation + workspace preferences with it. */
+export interface ProjectCustomisation {
+  theme: 'dark' | 'light';
+  accent: string;
+  density: 'comfortable' | 'compact';
+  snapStep: number;
+  shadows: boolean;
+  showGrid: boolean;
+  showAxes: boolean;
+  /** 0..1 — how much surrounding environment context is shown. */
+  envIntensity: number;
+  defaultColor: string;
+  defaultLayer: string;
+}
+
+export const DEFAULT_CUSTOMISATION: ProjectCustomisation = {
+  theme: 'dark', accent: '#22d3ee', density: 'comfortable', snapStep: 0.25,
+  shadows: true, showGrid: true, showAxes: true, envIntensity: 0.7,
+  defaultColor: '#38bdf8', defaultLayer: 'Layer 1',
+};
+
+const HEX_RE = /^#[0-9a-fA-F]{6}$/;
+const SNAP_STEPS = [0.1, 0.25, 0.5, 1];
+
+export function getCustomisation(
+  project?: { customisation?: Partial<ProjectCustomisation> | null } | null,
+): ProjectCustomisation {
+  const c = { ...DEFAULT_CUSTOMISATION, ...(project?.customisation ?? {}) };
+  if (c.theme !== 'light') c.theme = 'dark';
+  if (c.density !== 'compact') c.density = 'comfortable';
+  if (!HEX_RE.test(c.accent)) c.accent = DEFAULT_CUSTOMISATION.accent;
+  if (!HEX_RE.test(c.defaultColor)) c.defaultColor = DEFAULT_CUSTOMISATION.defaultColor;
+  if (!SNAP_STEPS.includes(c.snapStep)) c.snapStep = 0.25;
+  c.envIntensity = Math.min(1, Math.max(0, Number.isFinite(c.envIntensity) ? c.envIntensity : 0.7));
+  c.shadows = c.shadows !== false;
+  c.showGrid = c.showGrid !== false;
+  c.showAxes = c.showAxes !== false;
+  if (!c.defaultLayer?.trim()) c.defaultLayer = DEFAULT_CUSTOMISATION.defaultLayer;
+  return c;
+}
+
 export interface Ga1aProject {
   /** Native format version. Bump only with a migration (§8.4). */
   schemaVersion: 1;
@@ -51,6 +117,10 @@ export interface Ga1aProject {
   objects: SceneObject[];
   /** Named checkpoints (spec §10.3) — label + full object snapshot. */
   checkpoints: { id: string; label: string; at: string; objects: SceneObject[] }[];
+  /** Visualisation environment; additive optional field (schema stays v1). */
+  environment?: EnvId;
+  /** Full-system customisation; additive optional field (schema stays v1). */
+  customisation?: ProjectCustomisation;
 }
 
 export const PRIMITIVE_KINDS: PrimitiveKind[] = ['box', 'sphere', 'cylinder', 'cone', 'plane', 'torus'];
@@ -123,14 +193,25 @@ export function makeObject(
   };
 }
 
-/** Axis-aligned footprint height: distance from centre to lowest point. */
+/**
+ * Rotation-aware vertical half-extent (centre → lowest point).
+ * Uses the Y row of R = Rx·Ry·Rz (matching Three.js Euler XYZ + our
+ * geometry3d compose order) over the primitive's local half-extents × scale.
+ */
 export function halfHeight(o: SceneObject): number {
-  const sy = Math.max(0.0001, o.scale[1]);
-  switch (o.kind) {
-    case 'sphere': return (o.size[0] / 2) * sy;
-    case 'torus': return (o.size[1] / 2) * sy;
-    default: return (o.size[1] / 2) * sy;
-  }
+  const [a, b, c] = o.size;
+  let hx = a / 2, hy = b / 2, hz = c / 2;
+  if (o.kind === 'sphere') { hx = hy = hz = a / 2; }
+  if (o.kind === 'torus') { hy = b / 2; hx = hz = a / 2; }
+  hx *= Math.abs(o.scale[0]); hy *= Math.abs(o.scale[1]); hz *= Math.abs(o.scale[2]);
+  const rad = (d: number) => (d * Math.PI) / 180;
+  const [rx, ry, rz] = o.rotationDeg.map(rad);
+  const cx = Math.cos(rx), sx = Math.sin(rx), cy = Math.cos(ry), sy = Math.sin(ry), cz = Math.cos(rz), sz = Math.sin(rz);
+  // R = Rx * Ry * Rz, second row:
+  const r10 = cx * sz + sx * sy * cz;
+  const r11 = cx * cz - sx * sy * sz;
+  const r12 = -sx * cy;
+  return Math.abs(r10) * hx + Math.abs(r11) * hy + Math.abs(r12) * hz;
 }
 
 /** Approximate solid volume in m³ (display meshes, labelled approximate). */
@@ -257,7 +338,7 @@ export function templateObjects(template: TemplateId): SceneObject[] {
   }
 }
 
-export function createProject(name: string, studio: StudioId, template: TemplateId, units: UnitSystem = 'metric'): Ga1aProject {
+export function createProject(name: string, studio: StudioId, template: TemplateId, units: UnitSystem = 'metric', environment: EnvId = 'studio'): Ga1aProject {
   const now = new Date().toISOString();
   return {
     schemaVersion: 1,
@@ -269,6 +350,8 @@ export function createProject(name: string, studio: StudioId, template: Template
     updatedAt: now,
     objects: templateObjects(template),
     checkpoints: [],
+    environment,
+    customisation: { ...DEFAULT_CUSTOMISATION },
   };
 }
 
@@ -311,6 +394,8 @@ export function validateProject(data: unknown): { ok: boolean; errors: string[];
     size: normalizeSize(o.kind, o.size),
   }));
   project.checkpoints = Array.isArray(project.checkpoints) ? project.checkpoints : [];
+  project.environment = environmentById(typeof p.environment === 'string' ? p.environment : undefined).id;
+  project.customisation = getCustomisation({ customisation: (p.customisation as Partial<ProjectCustomisation> | undefined) ?? null });
   return { ok: true, errors: [], project };
 }
 

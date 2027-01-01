@@ -1,7 +1,9 @@
 import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import type { SceneObject, Vec3 } from '../lib/domain';
+import type { EnvId, SceneObject, Vec3 } from '../lib/domain';
+import { dimensions, environmentById } from '../lib/domain';
+import { createRng } from '../lib/generator';
 import { primitiveGeometry } from '../lib/geometry3d';
 import { useGa1a, type CameraView } from '../lib/store';
 
@@ -14,6 +16,10 @@ type EngineState = {
   selectionBox: THREE.BoxHelper | null;
   grid: THREE.GridHelper;
   axes: THREE.AxesHelper;
+  sun: THREE.DirectionalLight;
+  hemi: THREE.HemisphereLight;
+  ground: THREE.Mesh;
+  envGroup: THREE.Group | null;
   dragging: { id: string; plane: THREE.Plane; offset: THREE.Vector3 } | null;
   downAt: { x: number; y: number; hit: boolean } | null;
 };
@@ -24,6 +30,10 @@ interface Props {
   showGrid: boolean;
   showAxes: boolean;
   cameraCmd: { view: CameraView; nonce: number } | null;
+  environment: EnvId;
+  envIntensity: number;
+  shadows: boolean;
+  snapStep: number;
 }
 
 /**
@@ -33,7 +43,9 @@ interface Props {
  * tessellates and renders it, and reports transient drag patches that become
  * a single undo step on pointer-up.
  */
-export default function Viewport3D({ objects, selectedId, showGrid, showAxes, cameraCmd }: Props) {
+export default function Viewport3D({ objects, selectedId, showGrid, showAxes, cameraCmd, environment, envIntensity, shadows, snapStep }: Props) {
+  const snapStepRef = useRef(snapStep);
+  snapStepRef.current = snapStep;
   const hostRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<EngineState | null>(null);
 
@@ -100,7 +112,7 @@ export default function Viewport3D({ objects, selectedId, showGrid, showAxes, ca
     scene.add(axes);
 
     const engine: EngineState = {
-      scene, camera, controls,
+      scene, camera, controls, sun, hemi, ground, envGroup: null,
       meshes: new Map<string, THREE.Mesh>(),
       signatures: new Map<string, string>(),
       selectionBox: null,
@@ -152,7 +164,8 @@ export default function Viewport3D({ objects, selectedId, showGrid, showAxes, ca
         raycaster.setFromCamera(pointer, camera);
         if (raycaster.ray.intersectPlane(engine.dragging.plane, hitPoint)) {
           const snapOn = useGa1a.getState().snap;
-          const snapV = (v: number) => (snapOn ? Math.round(v / 0.25) * 0.25 : v);
+          const step = snapStepRef.current || 0.25;
+          const snapV = (v: number) => (snapOn ? Math.round(v / step) * step : v);
           const pos: Vec3 = [
             snapV(hitPoint.x - engine.dragging.offset.x),
             useGa1a.getState().projects.find((p) => p.id === useGa1a.getState().activeId)?.objects.find((o) => o.id === engine.dragging!.id)?.position[1] ?? 0,
@@ -215,6 +228,15 @@ export default function Viewport3D({ objects, selectedId, showGrid, showAxes, ca
       renderer.domElement.removeEventListener('pointermove', onMove);
       renderer.domElement.removeEventListener('pointerup', onUp);
       controls.dispose();
+      if (engine.envGroup) {
+        engine.envGroup.traverse((n) => {
+          const mesh = n as THREE.Mesh;
+          if (mesh.geometry) mesh.geometry.dispose();
+          const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
+          if (Array.isArray(mat)) mat.forEach((m) => m.dispose()); else mat?.dispose();
+        });
+        scene.remove(engine.envGroup);
+      }
       for (const m of engine.meshes.values()) {
         m.geometry.dispose();
         (m.material as THREE.Material).dispose();
@@ -315,6 +337,198 @@ export default function Viewport3D({ objects, selectedId, showGrid, showAxes, ca
     controls.target.copy(target);
     controls.update();
   }, [cameraCmd]);
+
+  const envRadiusKey = Math.round(
+    objects.reduce((acc, o) => {
+      const d = dimensions(o);
+      return Math.max(acc, Math.hypot(o.position[0], o.position[2]) + Math.max(d[0], d[2]) / 2);
+    }, 6),
+  );
+
+  // ---- real-world environment context (visualisation only) ----------------
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const { scene, sun, hemi, ground } = engine;
+    const meta = environmentById(environment);
+
+    // sky gradient (studio keeps the CSS backdrop)
+    if (environment === 'studio') {
+      scene.background = null;
+    } else {
+      const key = `sky-${environment}`;
+      let tex = (scene.background as THREE.Texture | null)?.userData?.key === key
+        ? (scene.background as THREE.Texture)
+        : null;
+      if (!tex) {
+        const cv = document.createElement('canvas');
+        cv.width = 4; cv.height = 256;
+        const g = cv.getContext('2d')!;
+        const grad = g.createLinearGradient(0, 0, 0, 256);
+        grad.addColorStop(0, meta.skyTop);
+        grad.addColorStop(1, meta.skyBottom);
+        g.fillStyle = grad;
+        g.fillRect(0, 0, 4, 256);
+        tex = new THREE.CanvasTexture(cv);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.userData.key = key;
+      }
+      scene.background = tex;
+    }
+    if (scene.fog) scene.fog.color.set(meta.fog);
+    sun.color.set(meta.sunColor);
+    sun.intensity = meta.sunIntensity;
+    sun.castShadow = shadows;
+    hemi.intensity = meta.hemiIntensity;
+    (ground.material as THREE.MeshStandardMaterial).color.set(meta.ground);
+    const gs = environment === 'studio' ? 1 : 2.4;
+    ground.scale.set(gs, gs, 1);
+
+    // rebuild context
+    if (engine.envGroup) {
+      engine.envGroup.traverse((n) => {
+        const mesh = n as THREE.Mesh;
+        if (mesh.geometry) mesh.geometry.dispose();
+        const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
+        if (Array.isArray(mat)) mat.forEach((m) => m.dispose()); else mat?.dispose();
+      });
+      scene.remove(engine.envGroup);
+      engine.envGroup = null;
+    }
+    if (environment === 'studio' || envIntensity <= 0.02) return;
+
+    const group = new THREE.Group();
+    group.name = `__env_${environment}__`;
+    const radius = objects.reduce((acc, o) => {
+      const d = dimensions(o);
+      return Math.max(acc, Math.hypot(o.position[0], o.position[2]) + Math.max(d[0], d[2]) / 2);
+    }, 6);
+    const rng = createRng(`env:${environment}:${Math.round(radius)}`);
+    const f = 0.25 + envIntensity * 1.35; // context density from customisation
+    const mat = (color: string, rough = 0.9, extra: Partial<THREE.MeshStandardMaterialParameters> = {}) =>
+      new THREE.MeshStandardMaterial({ color: new THREE.Color(color), roughness: rough, metalness: 0.02, ...extra });
+    const ringPos = (extra: number) => {
+      const a = rng() * Math.PI * 2;
+      const dist = radius + extra + rng() * 20;
+      return { x: Math.cos(a) * dist, z: Math.sin(a) * dist };
+    };
+    const addMesh = (geo: THREE.BufferGeometry, material: THREE.Material, x: number, y: number, z: number, cast = true) => {
+      const m = new THREE.Mesh(geo, material);
+      m.position.set(x, y, z);
+      m.castShadow = cast;
+      group.add(m);
+      return m;
+    };
+    const tree = (x: number, z: number, s: number, snowG = false) => {
+      const trunkH = 1.1 * s;
+      addMesh(new THREE.CylinderGeometry(0.09 * s, 0.13 * s, trunkH, 7), mat('#6b4423'), x, trunkH / 2, z);
+      if (snowG) {
+        for (let i = 0; i < 3; i += 1) {
+          addMesh(new THREE.ConeGeometry((1.05 - i * 0.26) * s, 1.15 * s, 9), mat(i === 2 ? '#5b7d63' : '#24513a'), x, trunkH + 0.55 * s + i * 0.72 * s, z);
+        }
+      } else {
+        const fol = mat(rng() > 0.5 ? '#2f7a33' : '#3c8a3a');
+        const a = addMesh(new THREE.SphereGeometry(0.85 * s, 10, 8), fol, x, trunkH + 0.85 * s, z);
+        a.scale.y = 1.15;
+        const b = addMesh(new THREE.SphereGeometry(0.55 * s, 10, 8), fol, x + 0.4 * s, trunkH + 0.45 * s, z + 0.25 * s);
+        b.scale.y = 1.1;
+      }
+    };
+    const lamp = (x: number, z: number) => {
+      addMesh(new THREE.CylinderGeometry(0.05, 0.07, 2.4, 6), mat('#2b3442', 0.6), x, 1.2, z, false);
+      addMesh(new THREE.SphereGeometry(0.14, 10, 8),
+        new THREE.MeshStandardMaterial({ color: new THREE.Color('#ffd27a'), emissive: new THREE.Color('#ffbe55'), emissiveIntensity: 2.2 }),
+        x, 2.5, z, false);
+    };
+
+    if (environment === 'outdoor') {
+      const n = Math.round(16 * f);
+      for (let i = 0; i < n; i += 1) { const p = ringPos(3.5); tree(p.x, p.z, 0.8 + rng() * 1.1); }
+      for (let i = 0; i < Math.round(6 * f); i += 1) {
+        const p = ringPos(2.5);
+        const rock = addMesh(new THREE.SphereGeometry(0.4 + rng() * 0.7, 8, 6), mat('#8a8f96'), p.x, 0.15, p.z);
+        rock.scale.y = 0.55;
+      }
+      for (let i = 0; i < Math.round(5 * f); i += 1) {
+        const cx = (rng() - 0.5) * 90, cz = (rng() - 0.5) * 90, cy = 15 + rng() * 7;
+        const cloudMat = new THREE.MeshBasicMaterial({ color: new THREE.Color('#ffffff'), transparent: true, opacity: 0.82 });
+        for (let j = 0; j < 4; j += 1) {
+          const puff = addMesh(new THREE.SphereGeometry(1.6 + rng() * 1.6, 10, 8), cloudMat, cx + (rng() - 0.5) * 4, cy + (rng() - 0.5), cz + (rng() - 0.5) * 3, false);
+          puff.scale.y = 0.45;
+        }
+      }
+    } else if (environment === 'city' || environment === 'night') {
+      const night = environment === 'night';
+      const n = Math.round(14 * f);
+      const cols = night ? ['#101827', '#131e30', '#0d1526'] : ['#8fa3b8', '#a7b6c4', '#7e93a8', '#b9c4ce'];
+      for (let i = 0; i < n; i += 1) {
+        const p = ringPos(9);
+        const h = 3 + rng() * (night ? 13 : 11);
+        addMesh(new THREE.BoxGeometry(3 + rng() * 3.5, h, 3 + rng() * 3.5), mat(cols[Math.floor(rng() * cols.length)]), p.x, h / 2, p.z);
+      }
+      // roads through the scene centre
+      const roadMat = mat('#22262d', 1);
+      const r1 = addMesh(new THREE.PlaneGeometry(180, 7), roadMat, 0, 0.02, 0, false);
+      r1.rotation.x = -Math.PI / 2; r1.receiveShadow = true;
+      const r2 = addMesh(new THREE.PlaneGeometry(180, 7), roadMat, 0, 0.021, 0, false);
+      r2.rotation.x = -Math.PI / 2; r2.rotation.z = Math.PI / 2; r2.receiveShadow = true;
+      const dashMat = new THREE.MeshBasicMaterial({ color: new THREE.Color('#e8e4d8') });
+      for (let x = -80; x <= 80; x += 4) {
+        if (Math.abs(x) < radius + 2) continue;
+        const d1 = addMesh(new THREE.BoxGeometry(1.8, 0.02, 0.18), dashMat, x, 0.035, 0, false);
+        const d2 = addMesh(new THREE.BoxGeometry(0.18, 0.02, 1.8), dashMat, 0, 0.035, x, false);
+        void d1; void d2;
+      }
+      for (let i = 0; i < Math.round(8 * f); i += 1) {
+        const side = i % 2 === 0 ? 1 : -1;
+        const along = (Math.floor(i / 2) + 1) * (radius + 5 + rng() * 9) * side;
+        lamp(along, 4.1); lamp(4.1, along * 0.9);
+      }
+      if (night) {
+        const starGeo = new THREE.BufferGeometry();
+        const pts: number[] = [];
+        for (let i = 0; i < 420; i += 1) {
+          const a = rng() * Math.PI * 2, e = Math.acos(rng() * 0.95);
+          pts.push(Math.cos(a) * Math.sin(e) * 110, Math.cos(e) * 110 + 4, Math.sin(a) * Math.sin(e) * 110);
+        }
+        starGeo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+        const stars = new THREE.Points(starGeo, new THREE.PointsMaterial({ color: new THREE.Color('#dbeafe'), size: 1.7, sizeAttenuation: false, transparent: true, opacity: 0.9 }));
+        group.add(stars);
+        const moon = addMesh(new THREE.SphereGeometry(2.2, 20, 16), new THREE.MeshBasicMaterial({ color: new THREE.Color('#e8eefc') }), -32, 26, -46, false);
+        void moon;
+      }
+    } else if (environment === 'desert') {
+      const n = Math.round(9 * f);
+      for (let i = 0; i < n; i += 1) {
+        const p = ringPos(13);
+        const dune = addMesh(new THREE.ConeGeometry(7 + rng() * 9, 2 + rng() * 3, 12), mat(rng() > 0.5 ? '#e3c188' : '#d3ab68'), p.x, 0.4, p.z, false);
+        dune.scale.y = 0.5;
+      }
+      for (let i = 0; i < Math.round(6 * f); i += 1) {
+        const p = ringPos(3);
+        const rock = addMesh(new THREE.DodecahedronGeometry(0.35 + rng() * 0.6), mat('#9a6b44'), p.x, 0.2, p.z);
+        rock.rotation.set(rng(), rng() * 3, rng());
+      }
+      for (let i = 0; i < Math.round(4 * f); i += 1) {
+        const p = ringPos(5);
+        addMesh(new THREE.CylinderGeometry(0.22, 0.26, 1.7, 8), mat('#2f7a44'), p.x, 0.85, p.z);
+        addMesh(new THREE.CylinderGeometry(0.11, 0.11, 0.7, 7), mat('#2f7a44'), p.x + 0.42, 1.0, p.z, false)
+          .rotation.z = Math.PI / 2.4;
+      }
+    } else if (environment === 'snow') {
+      const n = Math.round(15 * f);
+      for (let i = 0; i < n; i += 1) { const p = ringPos(4); tree(p.x, p.z, 0.9 + rng() * 1.1, true); }
+      for (let i = 0; i < Math.round(7 * f); i += 1) {
+        const p = ringPos(2.5);
+        const mound = addMesh(new THREE.SphereGeometry(1 + rng() * 1.8, 10, 8), mat('#f2f6fa'), p.x, 0, p.z, false);
+        mound.scale.y = 0.3;
+      }
+    }
+    scene.add(group);
+    engine.envGroup = group;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [environment, envIntensity, shadows, envRadiusKey]);
+
 
   return <div ref={hostRef} className="viewport3d" role="application" aria-label="Interactive 3D viewport. Drag empty space to orbit, drag an object to move it on the ground plane, scroll to zoom." />;
 }

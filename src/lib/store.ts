@@ -1,7 +1,8 @@
 import { create } from 'zustand';
-import type { Ga1aProject, PrimitiveKind, SceneObject, StudioId, UnitSystem, Vec3 } from './domain';
+import type { EnvId, Ga1aProject, PrimitiveKind, ProjectCustomisation, SceneObject, StudioId, UnitSystem, Vec3 } from './domain';
 import {
-  cloneObjects, createId, createProject, makeObject, normalizeSize, parseProjectFile, serializeProject,
+  DEFAULT_CUSTOMISATION, cloneObjects, createId, createProject, getCustomisation, makeObject, normalizeSize,
+  parseProjectFile, serializeProject, validateProject,
 } from './domain';
 import type { Proposal } from './assistant';
 
@@ -31,9 +32,13 @@ interface Ga1aState {
   workspaceTab: WorkspaceTab;
   cameraCmd: { view: CameraView; nonce: number } | null;
   assistantOpen: boolean;
+  leftOpen: boolean;
+  rightOpen: boolean;
+  generatorOpen: boolean;
+  customiseOpen: boolean;
 
   init: () => void;
-  createNewProject: (name: string, studio: StudioId, template: NonNullable<Parameters<typeof createProject>[2]>, units: UnitSystem) => string;
+  createNewProject: (name: string, studio: StudioId, template: NonNullable<Parameters<typeof createProject>[2]>, units: UnitSystem, environment?: EnvId) => string;
   importProjectData: (text: string, filename?: string) => boolean;
   openProject: (id: string) => void;
   closeStudio: () => void;
@@ -60,6 +65,14 @@ interface Ga1aState {
   duplicateObject: (id: string) => string | null;
   clearObjects: () => void;
   applyProposal: (p: Proposal) => void;
+  addObjectsBatch: (objects: SceneObject[], opts: { replace?: boolean; label: string }) => void;
+  setEnvironment: (env: EnvId) => void;
+  patchCustomisation: (patch: Partial<ProjectCustomisation>) => void;
+  resetCustomisation: () => void;
+  setLeftOpen: (v: boolean) => void;
+  setRightOpen: (v: boolean) => void;
+  setGeneratorOpen: (v: boolean) => void;
+  setCustomiseOpen: (v: boolean) => void;
   undo: () => void;
   redo: () => void;
 
@@ -112,17 +125,27 @@ export const useGa1a = create<Ga1aState>((set, get) => {
     workspaceTab: '3d',
     cameraCmd: null,
     assistantOpen: false,
+    leftOpen: true,
+    rightOpen: true,
+    generatorOpen: false,
+    customiseOpen: false,
 
     init: () => {
       try {
         const raw = localStorage.getItem(PROJECTS_KEY);
-        const projects: Ga1aProject[] = raw ? (JSON.parse(raw) as Ga1aProject[]) : [];
-        const valid = projects.filter((p) => p && typeof p.id === 'string' && Array.isArray(p.objects));
-        let ui: { pinnedIds?: string[] } = {};
+        const parsed: unknown[] = raw ? (JSON.parse(raw) as unknown[]) : [];
+        // Normalise through the validator so older saves gain environment/customisation defaults.
+        const valid = parsed
+          .map((entry) => validateProject(entry))
+          .filter((r) => r.ok && r.project)
+          .map((r) => r.project as Ga1aProject);
+        let ui: { pinnedIds?: string[]; leftOpen?: boolean; rightOpen?: boolean } = {};
         try { ui = JSON.parse(localStorage.getItem(UI_KEY) ?? '{}'); } catch { ui = {}; }
         set({
           projects: valid,
           pinnedIds: Array.isArray(ui.pinnedIds) ? ui.pinnedIds : [],
+          leftOpen: ui.leftOpen !== false,
+          rightOpen: ui.rightOpen !== false,
           saveStatus: valid.length ? 'saved' : 'not-configured-cloud',
           lastSavedAt: valid.length ? new Date().toISOString() : null,
         });
@@ -136,7 +159,7 @@ export const useGa1a = create<Ga1aState>((set, get) => {
     persist: () => {
       try {
         localStorage.setItem(PROJECTS_KEY, JSON.stringify(get().projects));
-        localStorage.setItem(UI_KEY, JSON.stringify({ pinnedIds: get().pinnedIds }));
+        localStorage.setItem(UI_KEY, JSON.stringify({ pinnedIds: get().pinnedIds, leftOpen: get().leftOpen, rightOpen: get().rightOpen }));
         set({ saveStatus: 'saved', lastSavedAt: new Date().toISOString() });
       } catch (e) {
         set({ saveStatus: 'error' });
@@ -144,8 +167,8 @@ export const useGa1a = create<Ga1aState>((set, get) => {
       }
     },
 
-    createNewProject: (name, studio, template, units) => {
-      const project = createProject(name, studio, template, units);
+    createNewProject: (name, studio, template, units, environment) => {
+      const project = createProject(name, studio, template, units, environment);
       set((s) => ({ projects: [project, ...s.projects], activeId: project.id, selectedId: project.objects[0]?.id ?? null, past: [], future: [], workspaceTab: '3d' }));
       scheduleSave();
       get().logMsg(`Created “${project.name}” (${project.objects.length} objects).`, 'success');
@@ -166,8 +189,10 @@ export const useGa1a = create<Ga1aState>((set, get) => {
     },
 
     openProject: (id) => {
-      set({ activeId: id, selectedId: null, past: [], future: [], workspaceTab: '3d', assistantOpen: false });
-      const p = get().projects.find((x) => x.id === id);
+      const target = get().projects.find((x) => x.id === id);
+      const cust = getCustomisation(target ?? null);
+      set({ activeId: id, selectedId: null, past: [], future: [], workspaceTab: '3d', assistantOpen: false, generatorOpen: false, customiseOpen: false, showGrid: cust.showGrid, showAxes: cust.showAxes });
+      const p = target;
       if (p) get().logMsg(`Opened “${p.name}”.`, 'info');
     },
     closeStudio: () => set({ activeId: null, selectedId: null, past: [], future: [], assistantOpen: false }),
@@ -223,7 +248,9 @@ export const useGa1a = create<Ga1aState>((set, get) => {
     addObject: (kind, overrides) => {
       const id = createId('obj');
       const existing = get().projects.find((p) => p.id === get().activeId)?.objects.length ?? 0;
-      const obj = makeObject(kind, overrides);
+      const activeNow = get().projects.find((p) => p.id === get().activeId);
+      const cust = getCustomisation(activeNow ?? null);
+      const obj = makeObject(kind, { color: cust.defaultColor, layer: cust.defaultLayer, ...overrides });
       obj.id = id;
       // Stagger new primitives so they don't perfectly overlap the previous one.
       obj.position = [
@@ -302,6 +329,42 @@ export const useGa1a = create<Ga1aState>((set, get) => {
       });
       if (proposal.addObjects.length === 1) set({ selectedId: null });
     },
+
+    addObjectsBatch: (objects, opts) => {
+      if (!objects.length) return;
+      const copies = cloneObjects(objects).map((o) => ({
+        ...o,
+        id: createId('obj'),
+        size: normalizeSize(o.kind, o.size),
+      }));
+      withHistory(opts.label, () => {
+        mutateActive((p) => ({ ...p, objects: opts.replace ? copies : [...p.objects, ...copies] }));
+      });
+      set({ selectedId: copies[0]?.id ?? null });
+    },
+
+    setEnvironment: (env) => {
+      mutateActive((p) => ({ ...p, environment: env }));
+      get().logMsg(`Environment: ${env} (visualisation context — not part of model exports).`, 'info');
+    },
+
+    patchCustomisation: (patch) => {
+      mutateActive((p) => ({ ...p, customisation: getCustomisation({ customisation: { ...getCustomisation(p), ...patch } }) }));
+      if (patch.showGrid !== undefined) set({ showGrid: patch.showGrid });
+      if (patch.showAxes !== undefined) set({ showAxes: patch.showAxes });
+    },
+
+    resetCustomisation: () => {
+      mutateActive((p) => ({ ...p, customisation: { ...DEFAULT_CUSTOMISATION } }));
+      const cust = DEFAULT_CUSTOMISATION;
+      set({ showGrid: cust.showGrid, showAxes: cust.showAxes });
+      get().logMsg('Customisation reset to GA1A defaults.', 'info');
+    },
+
+    setLeftOpen: (v) => { set({ leftOpen: v }); scheduleSave(); },
+    setRightOpen: (v) => { set({ rightOpen: v }); scheduleSave(); },
+    setGeneratorOpen: (v) => set({ generatorOpen: v }),
+    setCustomiseOpen: (v) => set({ customiseOpen: v }),
 
     undo: () => {
       const { past, future, activeId, projects } = get();

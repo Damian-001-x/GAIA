@@ -23,7 +23,10 @@ Companion to the product spec (`docs/product-spec.md`, §7–8, §18).
 `scene.object.updateTransform` / `updateProperties` → `patchObject` ·
 `scene.object.delete` → `deleteObject` · `scene.object.setVisibility` →
 `patchObject({visible})` · `export.create` → `src/lib/exporters.ts` ·
-`drawing.view.generate` → `buildDrawingSheetSvg` (regenerated per render).
+`drawing.view.generate` → `buildDrawingSheetSvg` (regenerated per render) ·
+`scene.generate` → `generateModel` (src/lib/generator.ts, seeded) ·
+`scene.autocomplete` → `completeSelectedAs` / `planSceneCompletion` (explainable rules) ·
+`project.customise` → `patchCustomisation` (stored on the project).
 
 Every mutating op: validates inputs (finite numbers, coherent sizes, lock
 state), pushes an undo snapshot *before* changing (drag/typing transactions
@@ -47,9 +50,18 @@ JSON document; canonical units **metres**; rotations in **degrees** (XYZ).
     "position": [0, 0.5, 0], "rotationDeg": [0,0,0], "scale": [1,1,1],
     "size": [1.6, 1, 1.2]
   }],
-  "checkpoints": [{ "id": "chk-…", "label": "…", "at": "…", "objects": [ … ] }]
+  "checkpoints": [{ "id": "chk-…", "label": "…", "at": "…", "objects": [ … ] }],
+  "environment": "studio",            // additive v1 field: visualisation only
+  "customisation": {                  // additive v1 field: travels with the file
+    "theme": "dark", "accent": "#22d3ee", "density": "comfortable",
+    "snapStep": 0.25, "shadows": true, "showGrid": true, "showAxes": true,
+    "envIntensity": 0.7, "defaultColor": "#38bdf8", "defaultLayer": "Layer 1"
+  }
 }
 ```
+
+`environment`/`customisation` are additive optional v1 fields: older files
+without them validate and receive defaults via `getCustomisation()`.
 
 `size` semantics are per-kind (documented on `SceneObject` in `domain.ts`)
 and kept coherent by `normalizeSize` (spheres stay spherical, cylinder/cone

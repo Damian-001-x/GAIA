@@ -19,7 +19,7 @@ plan and drawing sheet.
 ```bash
 npm install
 npm run dev        # http://localhost:5173  (dashboard → create project → studio)
-npm test           # unit tests (domain, units, assistant parser)
+npm test           # unit tests (domain, units, assistant, generator, completion)
 npm run build      # production build to dist/ (Vercel-ready, see vercel.json)
 ```
 
@@ -41,6 +41,9 @@ it never claims a cloud save that didn't happen.
 | Persistence | Debounced autosave to local storage with Saving/Saved/Error status; `.ga1a` native-file import/export |
 | Exports | **Native `.ga1a` JSON**, **STL mesh** (whole project or selected object), **plan SVG**, **drawing-sheet SVG** |
 | Assistant | Deterministic local commands (“add a red box”, “add a house”, “move it 2m left”) — **preview-before-apply**, undoable, never silently overwrites |
+| Design Generator | **Generate complete models** (house, tower, car, aircraft, drone, rocket, wind turbine, bridge, boat, robot arm) from seed + palette + parameters — preview every part, place beside/replace, regenerate variants. **Auto-complete** the selected object (as vehicle/building/aircraft/tower/device) or the whole scene (ground, plinth, roof, wheels, wing detection with stated reasons) |
+| Real-world environments | Studio / Outdoor day / City / Desert / Snowfield / Night — sky, fog, lighting, ground and seeded context (trees, city blocks + roads + lamps, dunes, pines, stars/moon). Visualisation only: never exported as model geometry |
+| Full customisation | Theme (dark/light), accent colour, density, drag-snap increment, shadows/grid/axes defaults, panel visibility, environment + presence, new-object colour/layer defaults — **stored in the .ga1a project file** |
 | Units | Canonical metres internally; metric or feet/inches display (explicit conversion, tested) |
 | Keyboard | Ctrl+Z/Y, Ctrl+S, Ctrl+D, Del, Esc, arrow-keys nudge (Shift = 1 m) |
 
@@ -92,6 +95,7 @@ src/lib/store.ts       Zustand store: projects, undo/redo, checkpoints, autosave
 src/lib/geometry3d.ts  the ONE place primitives become display meshes (viewport + STL)
 src/lib/exporters.ts   .ga1a JSON · STL · plan SVG · drawing-sheet SVG
 src/lib/assistant.ts   previewable natural-language operations
+src/lib/generator.ts   seeded complete-model generation + explainable auto-completion
 src/components/        Viewport3D (Three.js), Studio, Dashboard, PlanDrawing
 docs/ARCHITECTURE.md   data model, operation map, service boundaries
 docs/decisions/        ADRs (stack, geometry kernel strategy, persistence)
@@ -111,7 +115,10 @@ Three.js is the **renderer**, not a CAD kernel. The precise-geometry path
   lines/tolerances yet (roadmap Phase 3). Footprints in the plan ignore
   shape rotation (documented in the UI).
 - **Assistant is rule-based** (deterministic), not an LLM: predictable, limited,
-  and always previewed.
+  and always previewed. The Generator is procedural (seeded); an LLM-driven
+  generator would still go through the same preview/apply contract.
+- **Environments are context, not model data**: trees/city blocks/stars render
+  in the viewport only and never appear in STL/SVG/.ga1a exports.
 - Desktop-first precision workflow; small screens get a compatibility notice
   and stacked panels rather than a pretend touch-CAD.
 

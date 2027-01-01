@@ -333,3 +333,63 @@ input[type="color"] { width: 44px; height: 36px; padding: 2px; background: #0a13
   .drawing-sheet { border: none; padding: 0; }
   body { background: #fff; }
 }
+
+/* ---------- generator + customisation (added Phase: generate / environments / customise) ---------- */
+.app-shell { min-height: 100%; --accent: #22d3ee; }
+input[type="range"] { width: 100%; accent-color: var(--accent); }
+.generator-drawer, .customise-drawer {
+  position: absolute; top: 12px; width: min(404px, calc(100% - 24px)); max-height: calc(100% - 24px);
+  overflow-y: auto; background: rgba(13, 21, 36, .97); border: 1px solid #2b4a73; border-radius: 16px;
+  padding: 16px; z-index: 26; box-shadow: 0 24px 60px rgba(0,0,0,.55);
+}
+.generator-drawer { left: 12px; }
+.customise-drawer { right: 12px; }
+.generator-drawer h4, .customise-drawer h4 {
+  font-size: 12.5px; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); margin: 20px 0 9px;
+}
+.gen-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.gen-card {
+  display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 11px 6px; border-radius: 12px;
+  background: var(--panel-2); border: 1px solid var(--line-soft); color: var(--muted); cursor: pointer; font-weight: 600; font-size: 12.5px;
+}
+.gen-card:hover { color: var(--text); border-color: #33507f; }
+.gen-card.chosen { color: #bfe9ff; border-color: var(--accent); background: rgba(34,211,238,.12); }
+.gen-blurb { display: flex; align-items: center; gap: 6px; color: var(--faint); font-size: 12.5px; margin: 9px 0 2px; }
+.gen-controls { margin-top: 6px; }
+.palette-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.palette-chip {
+  display: inline-flex; align-items: center; gap: 7px; padding: 6px 10px; border-radius: 999px; cursor: pointer;
+  background: var(--panel-2); border: 1px solid var(--line); color: var(--muted); font-size: 12.5px; font-weight: 600;
+}
+.palette-chip.chosen { border-color: var(--accent); color: var(--text); }
+.palette-dots { display: inline-flex; gap: 2px; }
+.palette-dots i { width: 11px; height: 11px; border-radius: 50%; border: 1px solid rgba(255,255,255,.25); display: block; }
+.gen-preview .parts-list { max-height: 150px; overflow-y: auto; }
+.parts-list { margin: 8px 0 10px; padding-left: 18px; color: var(--muted); font-size: 12.5px; font-family: var(--mono); }
+.wrap-seg { display: inline-flex; flex-wrap: wrap; max-width: 100%; }
+.env-select-wrap { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 700; color: var(--faint); text-transform: uppercase; letter-spacing: .06em; }
+.env-select-wrap select { width: auto; padding: 6px 9px; font-size: 12.5px; text-transform: none; letter-spacing: 0; }
+.setting-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line-soft); }
+.setting-label { font-size: 13.5px; font-weight: 600; }
+.setting-label small { display: block; color: var(--faint); font-weight: 500; font-size: 11.5px; }
+.icon-btn.tiny.on { color: var(--accent); background: rgba(34,211,238,.12); }
+
+/* Light theme (customisation) — variable-driven surfaces flip; viewport keeps its own sky. */
+.app-shell.theme-light {
+  --bg: #e9eff6; --bg-2: #eef3f9; --panel: #ffffff; --panel-2: #e6edf6;
+  --line: #b4c6dc; --line-soft: #d3dfec; --text: #13253f; --muted: #465e7c; --faint: #7288a3;
+}
+.theme-light input[type="text"], .theme-light input:not([type]), .theme-light input[type="number"],
+.theme-light select, .theme-light .search { background: #ffffff; }
+.theme-light .centre-view { background: radial-gradient(900px 520px at 50% 0%, rgba(56,189,248,.16), transparent 60%), #dbe7f2; }
+.theme-light .generator-drawer, .theme-light .customise-drawer, .theme-light .assistant-drawer { background: rgba(255,255,255,.97); }
+.theme-light .viewport-hints { text-shadow: 0 1px 4px rgba(255,255,255,.8); }
+.theme-light .dashboard { background: radial-gradient(1100px 520px at 85% -10%, rgba(34,211,238,.18), transparent 60%), var(--bg); }
+
+/* Compact density (customisation) */
+.app-shell.density-compact { font-size: 14px; }
+.density-compact .btn { padding: 5px 10px; }
+.density-compact .panel { padding: 10px; }
+.density-compact .palette-btn { padding: 7px 9px; }
+.density-compact .field { margin-bottom: 8px; }
+.density-compact .topnav { padding: 9px 20px; }

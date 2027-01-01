@@ -1,18 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box, ChevronLeft, CircleDot, Cone, Copy, Crosshair, Cuboid, Cylinder, Download, Eye, EyeOff,
-  Globe, Lock, Printer, Redo2, Ruler, Save, Sparkles, Square, Trash2, Undo2, Unlock, X, Scan,
+  Globe, Lock, PanelLeft, PanelRight, Printer, Redo2, Ruler, Save, SlidersHorizontal, Sparkles, Square,
+  Trash2, Undo2, Unlock, Wand2, X, Scan,
   Axis3d, Grid3x3, MousePointer2, Flag,
 } from 'lucide-react';
 import type { Ga1aProject, PrimitiveKind, SceneObject, Vec3 } from '../lib/domain';
 import {
-  KIND_LABELS, PRIMITIVE_KINDS, STUDIOS, approxVolume, dimensions, formatLength, formatVolume, halfHeight, studioById,
+  ENVIRONMENTS, KIND_LABELS, PRIMITIVE_KINDS, STUDIOS, approxVolume, dimensions, formatLength, formatVolume,
+  getCustomisation, halfHeight, studioById, type EnvId,
 } from '../lib/domain';
 import { useGa1a } from '../lib/store';
 import { parseAssistantCommand, type Proposal } from '../lib/assistant';
 import { exportDrawingSheetSvg, exportPlanSvg, exportProjectJson, exportStl } from '../lib/exporters';
 import Viewport3D from './Viewport3D';
 import { DrawingView, PlanView } from './PlanDrawing';
+import GeneratorPanel from './GeneratorPanel';
+import CustomisePanel from './CustomisePanel';
 
 const KIND_ICONS: Record<PrimitiveKind, typeof Box> = {
   box: Box, sphere: Globe, cylinder: Cylinder, cone: Cone, plane: Square, torus: CircleDot,
@@ -143,6 +147,10 @@ export default function Studio() {
   const snap = useGa1a((s) => s.snap);
   const cameraCmd = useGa1a((s) => s.cameraCmd);
   const assistantOpen = useGa1a((s) => s.assistantOpen);
+  const leftOpen = useGa1a((s) => s.leftOpen);
+  const rightOpen = useGa1a((s) => s.rightOpen);
+  const generatorOpen = useGa1a((s) => s.generatorOpen);
+  const customiseOpen = useGa1a((s) => s.customiseOpen);
   const log = useGa1a((s) => s.log);
   const st = useGa1a.getState;
 
@@ -150,6 +158,12 @@ export default function Studio() {
   const [exportOpen, setExportOpen] = useState(false);
   const [checkpointLabel, setCheckpointLabel] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
+  const [wide, setWide] = useState(() => window.innerWidth > 980);
+  useEffect(() => {
+    const onResize = () => setWide(window.innerWidth > 980);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   const project = projects.find((p) => p.id === activeId);
   const selected = project?.objects.find((o) => o.id === selectedId) ?? null;
@@ -206,6 +220,7 @@ export default function Studio() {
   }
 
   const studio = studioById(project.studio);
+  const cust = getCustomisation(project);
   const dims = selected ? dimensions(selected) : null;
   const sceneVolume = project.objects.filter((o) => o.visible).reduce((n, o) => n + approxVolume(o), 0);
   const busy = project.objects.length > 250;
@@ -244,6 +259,8 @@ export default function Studio() {
           <button className="icon-btn" title="Redo (Ctrl+Y)" disabled={!future.length} onClick={() => st().redo()}><Redo2 size={17} /></button>
           <button className="btn ghost small" onClick={() => { st().persist(); st().logMsg('Saved locally.', 'success'); }}><Save size={15} /> Save</button>
           <button className={`btn small ${assistantOpen ? 'primary' : 'ghost'}`} onClick={() => st().setAssistantOpen(!assistantOpen)}><Sparkles size={15} /> Assistant</button>
+          <button className={`btn small ${generatorOpen ? 'primary' : 'ghost'}`} onClick={() => st().setGeneratorOpen(!generatorOpen)} title="Generate complete models + auto-complete designs"><Wand2 size={15} /> Generate</button>
+          <button className={`btn small ${customiseOpen ? 'primary' : 'ghost'}`} onClick={() => st().setCustomiseOpen(!customiseOpen)} title="Theme, environment, snap and system customisation"><SlidersHorizontal size={15} /> Customise</button>
           <div className="export-menu-wrap">
             <button className="btn primary small" onClick={() => setExportOpen((v) => !v)} aria-haspopup="menu" aria-expanded={exportOpen}><Download size={15} /> Export</button>
             {exportOpen && (
@@ -262,9 +279,14 @@ export default function Studio() {
 
       <div className="mobile-note"><MousePointer2 size={14} /> Precision modelling is optimised for desktop browsers. Panels remain usable on smaller screens.</div>
 
-      <div className="studio-body">
+      <div
+        className="studio-body"
+        style={wide ? {
+          gridTemplateColumns: `${leftOpen ? '272px' : '0px'} minmax(0,1fr) ${rightOpen ? '318px' : '0px'}`,
+        } : undefined}
+      >
         {/* LEFT: palette + tree */}
-        <aside className="panel left-panel">
+        {leftOpen && <aside className="panel left-panel">
           <h3>Add objects</h3>
           <div className="palette">
             {PRIMITIVE_KINDS.map((kind) => {
@@ -314,7 +336,7 @@ export default function Studio() {
           ) : (
             <button className="btn ghost small danger-text" disabled={!project.objects.length} onClick={() => setConfirmClear(true)}>Clear scene…</button>
           )}
-        </aside>
+        </aside>}
 
         {/* CENTRE: viewport / plan / drawing */}
         <main className="centre">
@@ -332,9 +354,17 @@ export default function Studio() {
                 ))}
                 <button className={`toggle-btn ${showGrid ? 'on' : ''}`} onClick={() => st().setShowGrid(!showGrid)} aria-pressed={showGrid}><Grid3x3 size={14} /> Grid</button>
                 <button className={`toggle-btn ${showAxes ? 'on' : ''}`} onClick={() => st().setShowAxes(!showAxes)} aria-pressed={showAxes}><Axis3d size={14} /> Axes</button>
-                <button className={`toggle-btn ${snap ? 'on' : ''}`} onClick={() => st().setSnap(!snap)} aria-pressed={snap}>Snap 0.25 m</button>
+                <button className={`toggle-btn ${snap ? 'on' : ''}`} onClick={() => st().setSnap(!snap)} aria-pressed={snap}>Snap {cust.snapStep} m</button>
               </div>
             )}
+            <label className="env-select-wrap" title="Real-world visualisation environment (not exported as geometry)">
+              <span>Environment</span>
+              <select value={project.environment ?? 'studio'} onChange={(e) => st().setEnvironment(e.target.value as EnvId)} aria-label="Environment">
+                {ENVIRONMENTS.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
+              </select>
+            </label>
+            <button className={`icon-btn tiny ${leftOpen ? 'on' : ''}`} title={leftOpen ? 'Hide tools panel' : 'Show tools panel'} aria-pressed={leftOpen} onClick={() => st().setLeftOpen(!leftOpen)}><PanelLeft size={16} /></button>
+            <button className={`icon-btn tiny ${rightOpen ? 'on' : ''}`} title={rightOpen ? 'Hide properties panel' : 'Show properties panel'} aria-pressed={rightOpen} onClick={() => st().setRightOpen(!rightOpen)}><PanelRight size={16} /></button>
             <span className="toolbar-spacer" />
             <span className="pill">{project.objects.length} objects</span>
             {busy && <span className="pill warn-pill">Large scene — display meshes may simplify</span>}
@@ -343,7 +373,10 @@ export default function Studio() {
           <div className="centre-view">
             {tab === '3d' && (
               <>
-                <Viewport3D objects={project.objects} selectedId={selectedId} showGrid={showGrid} showAxes={showAxes} cameraCmd={cameraCmd} />
+                <Viewport3D
+                  objects={project.objects} selectedId={selectedId} showGrid={showGrid} showAxes={showAxes} cameraCmd={cameraCmd}
+                  environment={project.environment ?? 'studio'} envIntensity={cust.envIntensity} shadows={cust.shadows} snapStep={cust.snapStep}
+                />
                 <div className="viewport-hints">
                   <span>Drag background to orbit · scroll to zoom · right-drag to pan</span>
                   <span>Drag an object to move it · <kbd>Del</kbd> delete · <kbd>Ctrl+D</kbd> duplicate · arrows nudge</span>
@@ -353,6 +386,8 @@ export default function Studio() {
             {tab === 'plan' && <PlanView project={project} objects={project.objects} selectedId={selectedId} />}
             {tab === 'drawing' && <DrawingView project={project} objects={project.objects} />}
             {assistantOpen && <AssistantDrawer project={project} selected={selected} />}
+            {generatorOpen && <GeneratorPanel project={project} selected={selected} />}
+            {customiseOpen && <CustomisePanel project={project} />}
           </div>
 
           <div className="bottom-panel">
@@ -368,7 +403,7 @@ export default function Studio() {
         </main>
 
         {/* RIGHT: properties */}
-        <aside className="panel right-panel">
+        {rightOpen && <aside className="panel right-panel">
           {selected && dims ? (
             <>
               <h3>Properties</h3>
@@ -462,7 +497,7 @@ export default function Studio() {
             </ul>
           ) : <p className="fineprint">No checkpoints yet. Restoring is undoable.</p>}
           <button className="btn ghost small" onClick={() => { st().setTab('drawing'); }}><Printer size={14} /> Open drawing sheet</button>
-        </aside>
+        </aside>}
       </div>
     </div>
   );
