@@ -12,7 +12,7 @@ Everything connected, in one place. Repo: **Damian-001-x/GAIA**, branch
 | Drive folder | “GA1A — Universal Design & Engineering Platform” — https://drive.google.com/drive/folders/1aS05gb6mUOjK42NrzZtijqKZWsd146hM (README, spec, this handoff) |
 | Linear | Project **GA1A** (team OMN / Omniverse.x) — https://linear.app/omniversex/project/ga1a-7df6f1b5b0f0 |
 | Supabase | Org *Damian's Org* (`xohvtjahcnfpqjrgqdrs`). **No GA1A project created yet** — migration ready in `supabase/migrations/`, steps in OMN-120. Existing projects there are unrelated; do not reuse. |
-| Vercel | Team `damian-001-xs-projects`. Production project `ga1a` to be created after merge — OMN-124 (`vercel.json` already configured: Vite, `npm run build` → `dist`). |
+| Vercel | Project `ga1a` created + branch deployment **READY** from `arena/842671f6-gaia` @b39cf1f: https://ga1a.vercel.app (team SSO protection may apply on .vercel.app). Git-link after merge — OMN-124. |
 
 ## Linear work items
 
