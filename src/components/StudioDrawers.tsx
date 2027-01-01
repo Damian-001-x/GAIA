@@ -8,6 +8,8 @@ import { SOLVERS, estimateBeam, estimateDaylight, estimateElectricalLoad, estima
 import { MATERIAL_PROFILE_LIST, type MaterialProfileId } from '../lib/materials';
 import { describePeer, roleLabel } from '../lib/collab';
 import { bomSchedule } from '../lib/analysis';
+import { callChat, resolveTask } from '../lib/aiConfig';
+import { Bot } from 'lucide-react';
 
 function DrawerShell({ title, icon, onClose, children }: { title: string; icon: React.ReactNode; onClose: () => void; children: React.ReactNode }) {
   return (
@@ -28,6 +30,37 @@ export function ReviewDrawer({ project, onClose }: { project: Ga1aProject; onClo
   const [nonce, setNonce] = useState(0);
   const report = useMemo(() => buildRealismReport(project), [project, nonce]);
   const selectBoth = (a: string, b: string) => { st().select(a); st().select(b, { additive: true }); };
+  const aiConfig = useGa1a((s) => s.aiConfig);
+  const [aiNote, setAiNote] = useState<{ text: string; label: string } | null>(null);
+  const [aiBusy, setAiBusy] = useState(false);
+  const aiBound = Boolean(resolveTask(aiConfig, 'realism'));
+
+  const aiSummary = async () => {
+    setAiBusy(true);
+    setAiNote(null);
+    const digest = [
+      `Project "${project.name}" — ${project.objects.length} objects.`,
+      `Hierarchy: ${report.hierarchy.map((h) => `${h.label}=${h.status}`).join('; ')}.`,
+      report.intersections.length
+        ? `Intersections (${report.intersections.length}): ${report.intersections.slice(0, 8).map((x) => `${x.aName} × ${x.bName} (${x.volumeM3.toFixed(3)} m³)`).join('; ')}.`
+        : 'No intersections detected.',
+      report.floating.length
+        ? `Floating (${report.floating.length}): ${report.floating.slice(0, 8).map((f) => `${f.name} (+${f.clearanceM.toFixed(2)} m)`).join('; ')}.`
+        : 'Nothing floating.',
+      report.unassignedMaterial.length ? `Unassigned materials: ${report.unassignedMaterial.slice(0, 8).join(', ')}.` : 'All materials assigned.',
+    ].join('\n');
+    try {
+      const r = await callChat(aiConfig, 'realism', [
+        { role: 'system', content: 'You summarise deterministic geometry-review evidence for a concept-stage design tool. Plain language, prioritise the biggest issues, never claim certification or safety validation, and do not invent findings beyond the evidence given.' },
+        { role: 'user', content: `Summarise this realism review for the designer (what to fix first, in 3-5 short bullets):\n${digest}` },
+      ]);
+      setAiNote({ text: r.text, label: `${r.providerName} · ${r.model}` });
+    } catch (e) {
+      setAiNote({ text: `AI summary unavailable: ${(e as Error).message}`, label: 'AI unavailable' });
+    } finally {
+      setAiBusy(false);
+    }
+  };
 
   return (
     <DrawerShell title="Realism review" icon={<CheckCircle2 size={16} />} onClose={onClose}>
@@ -35,7 +68,18 @@ export function ReviewDrawer({ project, onClose }: { project: Ga1aProject; onClo
         Evidence-labelled QA over the live model (Realism Guide §1/§16/§21). Checks are deterministic geometry reviews —
         <strong> Estimated/Conceptual</strong> unless marked Calculated. Nothing here certifies safety or compliance.
       </p>
-      <button className="btn ghost small" onClick={() => setNonce((v) => v + 1)}><RefreshCw size={14} /> Re-run checks</button>
+      <div className="row-gap wrap-gap">
+        <button className="btn ghost small" onClick={() => setNonce((v) => v + 1)}><RefreshCw size={14} /> Re-run checks</button>
+        <button className="btn ghost small" onClick={() => { void aiSummary(); }} disabled={!aiBound || aiBusy} title={aiBound ? 'Summarise this evidence with your configured model' : 'Bind a model to the Realism summaries task in Admin → AI configuration'}>
+          <Bot size={14} /> {aiBusy ? 'Asking model…' : 'AI summary'}
+        </button>
+      </div>
+      {aiNote && (
+        <div className="ai-note" role="status">
+          <strong>✦ {aiNote.label}</strong>
+          <p>{aiNote.text}</p>
+        </div>
+      )}
 
       <h4>Hierarchy status</h4>
       <ul className="review-list">

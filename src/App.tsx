@@ -3,6 +3,7 @@ import Dashboard from './components/Dashboard';
 import Landing from './components/Landing';
 import LoadingScreen from './components/LoadingScreen';
 import Studio from './components/Studio';
+import AdminConsole from './components/AdminConsole';
 import AuthPanel from './components/AuthPanel';
 import { useGa1a } from './lib/store';
 import { getCustomisation } from './lib/domain';
@@ -105,7 +106,7 @@ export default function App() {
     );
   }
 
-  const isApp = hash.startsWith('#/app') || hash.startsWith('#/dashboard') || hash.startsWith('#/studio/');
+  const isApp = hash.startsWith('#/app') || hash.startsWith('#/dashboard') || hash.startsWith('#/studio/') || hash.startsWith('#/admin');
 
   return (
     <div
@@ -113,7 +114,7 @@ export default function App() {
       data-theme={cust.theme}
       style={{ ['--accent' as string]: cust.accent } as React.CSSProperties}
     >
-      {activeId ? <Studio /> : isApp ? <Dashboard /> : <Landing />}
+      {activeId ? <Studio /> : hash.startsWith('#/admin') ? <AdminConsole /> : isApp ? <Dashboard /> : <Landing />}
       <AuthPanel />
     </div>
   );

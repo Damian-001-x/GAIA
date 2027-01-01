@@ -26,6 +26,7 @@ import SketchCanvas from './SketchCanvas';
 import { CommentsDrawer, ReviewDrawer, SimulationDrawer } from './StudioDrawers';
 import { UserChip } from './AuthPanel';
 import { parseAssistantCommand, type Proposal } from '../lib/assistant';
+import { callChat, resolveTask } from '../lib/aiConfig';
 import { exportDrawingSheetSvg, exportObj, exportPlanSvg, exportProjectJson, exportStl } from '../lib/exporters';
 import Viewport3D from './Viewport3D';
 import { DrawingView, PlanView } from './PlanDrawing';
@@ -101,11 +102,35 @@ function AssistantDrawer({ project, selected }: { project: Ga1aProject; selected
   const [proposal, setProposal] = useState<Proposal | null>(null);
   const applyProposal = useGa1a((s) => s.applyProposal);
   const setOpen = useGa1a((s) => s.setAssistantOpen);
+  const aiConfig = useGa1a((s) => s.aiConfig);
+  const [aiAnswer, setAiAnswer] = useState<{ text: string; label: string } | null>(null);
+  const [aiBusy, setAiBusy] = useState(false);
+  const aiBound = Boolean(resolveTask(aiConfig, 'assistant'));
 
   const ask = (text: string) => {
     const t = text.trim();
     if (!t) return;
+    setAiAnswer(null);
+    // Local deterministic path first: this is the only path that can change the scene (preview + confirm).
     setProposal(parseAssistantCommand(t, { selected, objectCount: project.objects.length, objects: project.objects, project }));
+    // Optional BYOK remote model: advisory text only, always labelled, never mutates the model.
+    if (resolveTask(aiConfig, 'assistant')) {
+      setAiBusy(true);
+      const system = [
+        'You are an advisory assistant inside GA1A, a concept-stage design & engineering modelling tool (not certification, not structural validation).',
+        'Answer helpfully and concisely. You cannot change the model directly: if you suggest a scene command (e.g. "add a red box", "move it 2m left"), phrase it as a plain suggestion the user can type into GA1A, which will preview it for confirmation.',
+        `Current project: "${project.name}" (${project.studio} studio), ${project.objects.length} objects.`,
+        selected ? `Currently selected: "${selected.name}" (${selected.kind}).` : 'Nothing is currently selected.',
+        'Never claim engineering validation or certification. Prefer short paragraphs or bullets.',
+      ].join('\n');
+      void callChat(aiConfig, 'assistant', [
+        { role: 'system', content: system },
+        { role: 'user', content: t },
+      ])
+        .then((r) => setAiAnswer({ text: r.text, label: `${r.providerName} · ${r.model}` }))
+        .catch((e) => setAiAnswer({ text: `AI answer unavailable (${(e as Error).message}). The local proposal below still works.`, label: 'AI unavailable' }))
+        .finally(() => setAiBusy(false));
+    }
   };
 
   return (
@@ -117,12 +142,20 @@ function AssistantDrawer({ project, selected }: { project: Ga1aProject; selected
       <p className="fineprint">
         Deterministic local commands — always previewed before applying, always undoable. Review commands report evidence-labelled findings.
         No engineering validation is claimed.
+        {aiBound ? ' A configured AI model also answers advisory questions (labelled, text-only).' : ''}
       </p>
       <div className="chips">
         {['add a red box', 'add 3 spheres in a row', 'add a house', 'add a car', 'add a wall', 'check clashes', 'estimate mass', 'make it blue', 'move it 2m left', 'rotate 45', 'add a cylinder at x=2 z=-1'].map((c) => (
           <button key={c} className="chip" onClick={() => { setInput(c); ask(c); }}>{c}</button>
         ))}
       </div>
+      {aiBusy && <p className="fineprint" role="status">Asking your configured AI model…</p>}
+      {aiAnswer && (
+        <div className="ai-note" role="status">
+          <strong>✦ {aiAnswer.label}</strong>
+          <p>{aiAnswer.text}</p>
+        </div>
+      )}
       {proposal && (
         <div className={`proposal ${proposal.unsupported ? 'is-note' : ''}`}>
           <strong>{proposal.summary}</strong>
