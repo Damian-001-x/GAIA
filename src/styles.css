@@ -230,6 +230,13 @@ input[type="color"] { width: 44px; height: 36px; padding: 2px; background: #0a13
   radial-gradient(900px 520px at 50% 0%, rgba(56,189,248,.1), transparent 60%), #0a101d; overflow: hidden; }
 .viewport3d { position: absolute; inset: 0; }
 .viewport3d canvas { display: block; }
+/* Full-screen design window: the whole .studio (all tools) fills the screen;
+   the normal flex/grid layout then sizes panels + centre view to fit. */
+.studio:fullscreen { height: 100%; width: 100%; }
+.viewport-fs-btn {
+  position: absolute; right: 14px; bottom: 12px; z-index: 6;
+  box-shadow: 0 4px 14px rgba(2, 6, 16, 0.45);
+}
 .viewport-hints {
   position: absolute; left: 14px; bottom: 12px; display: flex; flex-direction: column; gap: 2px;
   color: var(--faint); font-size: 12px; pointer-events: none; text-shadow: 0 1px 4px #000;

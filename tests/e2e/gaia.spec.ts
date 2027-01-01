@@ -108,6 +108,19 @@ test('realism Review drawer opens from the topbar', async ({ page }) => {
   await expect(page.getByText('Realism review')).toBeVisible();
 });
 
+test('full-screen design window puts the whole studio (all tools) on screen', async ({ page }) => {
+  await createProject(page, 'E2E fullscreen');
+  await addPrimitive(page, 'Box');
+  await page.locator('.viewport-fs-btn').click();
+  await expect.poll(() => page.evaluate(() => document.fullscreenElement?.classList.contains('studio') ?? false), { timeout: 10_000 })
+    .toBe(true);
+  // Tools remain inside the fullscreen view: topbar + palette + properties.
+  await expect(page.getByRole('button', { name: /Dashboard/ })).toBeVisible();
+  await expect(page.locator('.left-panel')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect.poll(() => page.evaluate(() => document.fullscreenElement === null), { timeout: 10_000 }).toBe(true);
+});
+
 test('admin console loads at #/admin with auth self-check and AI configuration', async ({ page }) => {
   await page.goto('/#/admin');
   await expect(page.getByText('auth self-check')).toBeVisible();

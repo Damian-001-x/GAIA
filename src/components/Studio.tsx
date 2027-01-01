@@ -4,7 +4,7 @@ import {
   Globe, Lock, PanelLeft, PanelRight, Printer, Redo2, Ruler, Save, SlidersHorizontal, Sparkles, Square,
   Trash2, Undo2, Unlock, Wand2, X, Scan,
   Axis3d, Grid3x3, MousePointer2, Flag, Keyboard, Link2,
-  MessageSquare, BadgeCheck, Calculator, Play, Upload, Layers, PenLine, Wrench,
+  MessageSquare, BadgeCheck, Calculator, Play, Upload, Layers, PenLine, Wrench, Maximize, Minimize,
 } from 'lucide-react';
 import type { Ga1aProject, PrimitiveKind, SceneObject, Vec3 } from '../lib/domain';
 import {
@@ -225,6 +225,30 @@ export default function Studio() {
   const [bulkLayer, setBulkLayer] = useState('Layer 1');
   const importRef = useRef<HTMLInputElement>(null);
   const placedCount = useRef(0);
+  // Full-screen design window: the WHOLE studio (topbar, palette, properties,
+  // centre toolbar, drawers) goes fullscreen so every tool stays reachable —
+  // not just the canvas. The flex/grid layout already sizes to its container
+  // and Viewport3D follows via ResizeObserver. Exit: button again, or Esc.
+  const studioRootRef = useRef<HTMLDivElement>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  useEffect(() => {
+    const onChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onChange);
+    onChange();
+    return () => document.removeEventListener('fullscreenchange', onChange);
+  }, []);
+  const toggleFullscreen = () => {
+    if (document.fullscreenElement) {
+      void document.exitFullscreen?.().catch(() => undefined);
+      return;
+    }
+    const el = studioRootRef.current;
+    if (el && typeof el.requestFullscreen === 'function') {
+      void el.requestFullscreen().catch(() => st().logMsg('Full screen was blocked by the browser.', 'warn'));
+    } else {
+      st().logMsg('Full screen is not supported in this browser.', 'warn');
+    }
+  };
   useEffect(() => {
     const on = () => setOnline(true);
     const off = () => setOnline(false);
@@ -272,6 +296,7 @@ export default function Studio() {
       if ((e.ctrlKey || e.metaKey) && ((e.key.toLowerCase() === 'y') || (e.key.toLowerCase() === 'z' && e.shiftKey))) { e.preventDefault(); s.redo(); return; }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); s.persist(); s.logMsg('Saved locally.', 'success'); return; }
       if (typing) return;
+      if (e.key.toLowerCase() === 'f') { toggleFullscreen(); }
       if ((e.key === 'Delete' || e.key === 'Backspace') && selIds.length) { e.preventDefault(); s.deleteObjects(selIds); }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && selIds.length) { e.preventDefault(); s.duplicateObjects(selIds); }
       if (e.key === '?') { setShowShortcuts((v) => !v); }
@@ -362,7 +387,7 @@ export default function Studio() {
   };
 
   return (
-    <div className="studio" style={{ ['--accent' as string]: studio.accent }}>
+    <div ref={studioRootRef} className="studio" style={{ ['--accent' as string]: studio.accent }}>
       <header className="studio-topbar">
         <button className="btn ghost small" onClick={() => st().closeStudio()}><ChevronLeft size={16} /> Dashboard</button>
         <span className="brand-mark small">G<span>1</span>A</span>
@@ -394,6 +419,7 @@ export default function Studio() {
           <button className="btn ghost small" onClick={() => importRef.current?.click()} title="Import .ga1a, .glb/.gltf or .dxf (validated, summarised)"><Upload size={15} /> Import</button>
           <input ref={importRef} type="file" accept=".ga1a,.json,.glb,.gltf,.dxf" hidden onChange={(e) => { void onImportFile(e.target.files?.[0]); e.target.value = ''; }} aria-label="Import file" />
           <button className="icon-btn" title="Keyboard shortcuts (?)" onClick={() => setShowShortcuts((v) => !v)} aria-pressed={showShortcuts}><Keyboard size={17} /></button>
+          <button className="icon-btn" title={isFullscreen ? 'Exit full screen (Esc)' : 'Full screen design window — all tools stay inside (F)'} aria-label="Toggle full screen design window" aria-pressed={isFullscreen} onClick={toggleFullscreen}>{isFullscreen ? <Minimize size={17} /> : <Maximize size={17} />}</button>
           <button className="icon-btn" title="Copy share link to this project" onClick={() => void copyShareLink()}><Link2 size={17} /></button>
           <UserChip compact />
           <button className={`btn small ${assistantOpen ? 'primary' : 'ghost'}`} onClick={() => st().setAssistantOpen(!assistantOpen)}><Sparkles size={15} /> {L('assistant')}</button>
@@ -561,6 +587,13 @@ export default function Studio() {
           </div>
 
           <div className="centre-view">
+            <button
+              className="icon-btn viewport-fs-btn"
+              title={isFullscreen ? 'Exit full screen (Esc)' : 'Full screen design window — all tools stay inside (F)'}
+              aria-label="Toggle full screen design window"
+              aria-pressed={isFullscreen}
+              onClick={toggleFullscreen}
+            >{isFullscreen ? <Minimize size={16} /> : <Maximize size={16} />}</button>
             {tab === '3d' && (
               <>
                 <Viewport3D
@@ -594,7 +627,7 @@ export default function Studio() {
             </div>
             <div className="bottom-meta">
               <span><Ruler size={13} /> Scene volume (visible, approx): {formatVolume(sceneVolume, project.units)}</span>
-              <span className="fineprint">Shortcuts: Ctrl+Z/Y undo/redo · Ctrl+S save · Esc deselect</span>
+              <span className="fineprint">Shortcuts: Ctrl+Z/Y undo/redo · Ctrl+S save · F full screen · Esc deselect/exit</span>
             </div>
           </div>
         </main>

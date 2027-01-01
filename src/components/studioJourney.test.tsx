@@ -119,4 +119,38 @@ describe('DOM journey: dashboard → studio → model → plan → measure → r
     await click([...container.querySelectorAll('button')].find((b) => b.textContent?.trim().startsWith('Comments') || b.textContent?.includes('Comments'))!);
     await until(() => container.textContent?.includes('Comments & sharing'), 'comments drawer');
   });
+
+  it('toggles full-screen design window on the whole studio root (all tools inside)', async () => {
+    // jsdom has no Fullscreen API — stub the element/document surface.
+    const studioRoot = container.querySelector('.studio') as HTMLElement;
+    expect(studioRoot).toBeTruthy();
+    let fakeFull: Element | null = null;
+    const req = vi.fn(function (this: HTMLElement) {
+      fakeFull = this;
+      document.dispatchEvent(new window.Event('fullscreenchange'));
+      return Promise.resolve();
+    });
+    Object.defineProperty(HTMLElement.prototype, 'requestFullscreen', { configurable: true, value: req });
+    Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => fakeFull });
+    const exit = vi.fn(() => {
+      fakeFull = null;
+      document.dispatchEvent(new window.Event('fullscreenchange'));
+      return Promise.resolve();
+    });
+    Object.defineProperty(document, 'exitFullscreen', { configurable: true, value: exit });
+
+    // Both entry points exist: topbar button + viewport-corner overlay button.
+    const buttons = [...container.querySelectorAll<HTMLButtonElement>('button[aria-label="Toggle full screen design window"]')];
+    expect(buttons.length).toBe(2);
+
+    await click(buttons[0]);
+    expect(req).toHaveBeenCalledTimes(1);
+    expect(fakeFull).toBe(studioRoot); // the whole studio, not just the canvas
+    await until(() => buttons[0].getAttribute('aria-pressed') === 'true', 'fullscreen pressed state');
+
+    // Exit via the F shortcut (handler ignores typing in fields).
+    await act(async () => { window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'f', bubbles: true })); });
+    expect(exit).toHaveBeenCalledTimes(1);
+    await until(() => buttons[0].getAttribute('aria-pressed') === 'false', 'fullscreen exited state');
+  });
 });
