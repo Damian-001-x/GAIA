@@ -3,16 +3,17 @@ import {
   Box, ChevronLeft, CircleDot, Cone, Copy, Crosshair, Cuboid, Cylinder, Download, Eye, EyeOff,
   Globe, Lock, PanelLeft, PanelRight, Printer, Redo2, Ruler, Save, SlidersHorizontal, Sparkles, Square,
   Trash2, Undo2, Unlock, Wand2, X, Scan,
-  Axis3d, Grid3x3, MousePointer2, Flag,
+  Axis3d, Grid3x3, MousePointer2, Flag, Keyboard, Link2,
 } from 'lucide-react';
 import type { Ga1aProject, PrimitiveKind, SceneObject, Vec3 } from '../lib/domain';
 import {
   ENVIRONMENTS, KIND_LABELS, PRIMITIVE_KINDS, STUDIOS, approxVolume, dimensions, formatLength, formatVolume,
   getCustomisation, halfHeight, studioById, type EnvId,
 } from '../lib/domain';
-import { useGa1a } from '../lib/store';
+import { savePillLabel, useGa1a } from '../lib/store';
+import { UserChip } from './AuthPanel';
 import { parseAssistantCommand, type Proposal } from '../lib/assistant';
-import { exportDrawingSheetSvg, exportPlanSvg, exportProjectJson, exportStl } from '../lib/exporters';
+import { exportDrawingSheetSvg, exportObj, exportPlanSvg, exportProjectJson, exportStl } from '../lib/exporters';
 import Viewport3D from './Viewport3D';
 import { DrawingView, PlanView } from './PlanDrawing';
 import GeneratorPanel from './GeneratorPanel';
@@ -141,6 +142,10 @@ export default function Studio() {
   const future = useGa1a((s) => s.future);
   const saveStatus = useGa1a((s) => s.saveStatus);
   const lastSavedAt = useGa1a((s) => s.lastSavedAt);
+  const cloudStatus = useGa1a((s) => s.cloudStatus);
+  const lastSyncedAt = useGa1a((s) => s.lastSyncedAt);
+  const user = useGa1a((s) => s.user);
+  const screenshotNonce = useGa1a((s) => s.screenshotNonce);
   const tab = useGa1a((s) => s.workspaceTab);
   const showGrid = useGa1a((s) => s.showGrid);
   const showAxes = useGa1a((s) => s.showAxes);
@@ -158,6 +163,7 @@ export default function Studio() {
   const [exportOpen, setExportOpen] = useState(false);
   const [checkpointLabel, setCheckpointLabel] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
+  const [showShortcuts, setShowShortcuts] = useState(false);
   const [wide, setWide] = useState(() => window.innerWidth > 980);
   useEffect(() => {
     const onResize = () => setWide(window.innerWidth > 980);
@@ -194,7 +200,8 @@ export default function Studio() {
       if (typing) return;
       if ((e.key === 'Delete' || e.key === 'Backspace') && sel) { e.preventDefault(); s.deleteObject(sel.id); }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && sel) { e.preventDefault(); s.duplicateObject(sel.id); }
-      if (e.key === 'Escape') s.select(null);
+      if (e.key === '?') { setShowShortcuts((v) => !v); }
+      if (e.key === 'Escape') { s.select(null); setShowShortcuts(false); }
       if (sel && e.key.startsWith('Arrow')) {
         e.preventDefault();
         const step = e.shiftKey ? 1 : 0.25;
@@ -225,13 +232,25 @@ export default function Studio() {
   const sceneVolume = project.objects.filter((o) => o.visible).reduce((n, o) => n + approxVolume(o), 0);
   const busy = project.objects.length > 250;
 
-  const doExport = (kind: 'json' | 'stl-all' | 'stl-sel' | 'plan' | 'drawing') => {
+  const doExport = (kind: 'json' | 'stl-all' | 'stl-sel' | 'obj' | 'plan' | 'drawing' | 'png') => {
     setExportOpen(false);
     if (kind === 'json') { exportProjectJson(project); st().logMsg('Exported native .ga1a project (JSON).', 'success'); }
     if (kind === 'stl-all') { exportStl(project, project.objects); st().logMsg('Exported STL (whole project). Note: STL carries no colour/material.', 'success'); }
     if (kind === 'stl-sel' && selected) { exportStl(project, [selected]); st().logMsg(`Exported STL for “${selected.name}”.`, 'success'); }
+    if (kind === 'obj') { exportObj(project, project.objects); st().logMsg('Exported OBJ mesh with per-object materials (colours declared in the file header).', 'success'); }
     if (kind === 'plan') { exportPlanSvg(project, project.objects); st().logMsg('Exported top-plan SVG.', 'success'); }
     if (kind === 'drawing') { exportDrawingSheetSvg(project, project.objects); st().logMsg('Exported drawing sheet SVG.', 'success'); }
+    if (kind === 'png') { st().requestScreenshot(); }
+  };
+
+  const copyShareLink = async () => {
+    const url = `${window.location.origin}${window.location.pathname}#/studio/${encodeURIComponent(project.id)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      st().logMsg(user ? 'Share link copied — anyone signed in with access to this project can open it.' : 'Share link copied — it opens this project on devices where the project exists (sign in + sync to share via cloud).', 'success');
+    } catch {
+      st().logMsg(`Could not copy automatically. Share link: ${url}`, 'warn');
+    }
   };
 
   return (
@@ -251,13 +270,16 @@ export default function Studio() {
           <option value="metric">Metres</option>
           <option value="imperial">Feet / inches</option>
         </select>
-        <span className={`save-pill ${saveStatus}`} title="This build saves to this browser only — never shown as saved until written">
-          {saveStatus === 'saving' ? 'Saving…' : saveStatus === 'error' ? 'Save failed' : saveStatus === 'saved' ? `Saved locally${lastSavedAt ? ` ${new Date(lastSavedAt).toLocaleTimeString()}` : ''}` : 'Local only'}
+        <span className={`save-pill ${cloudStatus === 'error' ? 'error' : cloudStatus === 'synced' ? 'saved' : saveStatus}`} title={user ? `Signed in as ${user.email} — cloud sync ${cloudStatus}` : 'Saves to this browser; sign in to sync to the cloud'}>
+          {savePillLabel({ saveStatus, cloudStatus, hasUser: Boolean(user), lastSavedAt, lastSyncedAt })}
         </span>
         <div className="row-gap">
           <button className="icon-btn" title="Undo (Ctrl+Z)" disabled={!past.length} onClick={() => st().undo()}><Undo2 size={17} /></button>
           <button className="icon-btn" title="Redo (Ctrl+Y)" disabled={!future.length} onClick={() => st().redo()}><Redo2 size={17} /></button>
-          <button className="btn ghost small" onClick={() => { st().persist(); st().logMsg('Saved locally.', 'success'); }}><Save size={15} /> Save</button>
+          <button className="btn ghost small" onClick={() => { st().persist(); st().logMsg(user ? 'Saved locally — cloud sync follows automatically.' : 'Saved locally in this browser.', 'success'); }}><Save size={15} /> Save</button>
+          <button className="icon-btn" title="Keyboard shortcuts (?)" onClick={() => setShowShortcuts((v) => !v)} aria-pressed={showShortcuts}><Keyboard size={17} /></button>
+          <button className="icon-btn" title="Copy share link to this project" onClick={() => void copyShareLink()}><Link2 size={17} /></button>
+          <UserChip compact />
           <button className={`btn small ${assistantOpen ? 'primary' : 'ghost'}`} onClick={() => st().setAssistantOpen(!assistantOpen)}><Sparkles size={15} /> Assistant</button>
           <button className={`btn small ${generatorOpen ? 'primary' : 'ghost'}`} onClick={() => st().setGeneratorOpen(!generatorOpen)} title="Generate complete models + auto-complete designs"><Wand2 size={15} /> Generate</button>
           <button className={`btn small ${customiseOpen ? 'primary' : 'ghost'}`} onClick={() => st().setCustomiseOpen(!customiseOpen)} title="Theme, environment, snap and system customisation"><SlidersHorizontal size={15} /> Customise</button>
@@ -268,6 +290,8 @@ export default function Studio() {
                 <button onClick={() => doExport('json')}>Native project (.ga1a JSON)</button>
                 <button onClick={() => doExport('stl-all')}>STL mesh — whole project</button>
                 <button disabled={!selected} onClick={() => doExport('stl-sel')}>STL mesh — selected object</button>
+                <button onClick={() => doExport('obj')}>OBJ mesh — whole project (with materials)</button>
+                <button onClick={() => doExport('png')}>PNG screenshot (3D view)</button>
                 <button onClick={() => doExport('plan')}>Top plan (SVG)</button>
                 <button onClick={() => doExport('drawing')}>Drawing sheet (SVG)</button>
                 <button onClick={() => { setExportOpen(false); st().setTab('drawing'); }}>Drawing sheet (print / PDF)…</button>
@@ -376,6 +400,7 @@ export default function Studio() {
                 <Viewport3D
                   objects={project.objects} selectedId={selectedId} showGrid={showGrid} showAxes={showAxes} cameraCmd={cameraCmd}
                   environment={project.environment ?? 'studio'} envIntensity={cust.envIntensity} shadows={cust.shadows} snapStep={cust.snapStep}
+                  screenshotNonce={screenshotNonce} projectName={project.name}
                 />
                 <div className="viewport-hints">
                   <span>Drag background to orbit · scroll to zoom · right-drag to pan</span>
@@ -499,6 +524,28 @@ export default function Studio() {
           <button className="btn ghost small" onClick={() => { st().setTab('drawing'); }}><Printer size={14} /> Open drawing sheet</button>
         </aside>}
       </div>
+
+      {showShortcuts && (
+        <div className="shortcuts-overlay" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
+          <div className="shortcuts-backdrop" onClick={() => setShowShortcuts(false)} />
+          <div className="shortcuts-card panel-card">
+            <div className="drawer-head">
+              <strong><Keyboard size={16} /> Keyboard shortcuts</strong>
+              <button className="icon-btn" onClick={() => setShowShortcuts(false)} aria-label="Close shortcuts"><X size={16} /></button>
+            </div>
+            <ul className="shortcuts-list">
+              <li><span><kbd>Ctrl/⌘ Z</kbd> / <kbd>Ctrl/⌘ Y</kbd></span><span>Undo / redo</span></li>
+              <li><span><kbd>Ctrl/⌘ S</kbd></span><span>Save now (local + cloud sync)</span></li>
+              <li><span><kbd>Ctrl/⌘ D</kbd></span><span>Duplicate selected object</span></li>
+              <li><span><kbd>Del</kbd> / <kbd>Backspace</kbd></span><span>Delete selected object</span></li>
+              <li><span><kbd>← ↑ → ↓</kbd></span><span>Nudge selected object 0.25 m (<kbd>Shift</kbd>: 1 m)</span></li>
+              <li><span><kbd>Esc</kbd></span><span>Clear selection / close this dialog</span></li>
+              <li><span><kbd>?</kbd></span><span>Toggle this shortcuts dialog</span></li>
+            </ul>
+            <p className="fineprint">Shortcuts pause while you are typing in a field. Dragging in the viewport, the generator, checkpoints and cloud sync are all undo-friendly.</p>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

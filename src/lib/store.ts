@@ -5,15 +5,28 @@ import {
   parseProjectFile, serializeProject, validateProject,
 } from './domain';
 import type { Proposal } from './assistant';
+import {
+  deleteCloudProject, fetchCloudProjects, getSessionUser, insertCheckpointRevision, mergeProjectLists,
+  onAuthChange, sendPasswordReset, signInWithEmail, signInWithGoogle,
+  signOutUser, signUpWithEmail, upsertCloudProject, type AuthResult, type CloudUser,
+} from './cloud';
+import { isSupabaseConfigured } from './supabase';
 
 const PROJECTS_KEY = 'ga1a.projects.v1';
 const UI_KEY = 'ga1a.ui.v1';
 const HISTORY_LIMIT = 80;
 
+/** Cloud sync bookkeeping (module-level so it survives StrictMode remounts). */
+const dirtyCloudIds = new Set<string>();
+const deletedCloudIds = new Set<string>();
+let initPromise: Promise<void> | null = null;
+let authUnsubscribe: (() => void) | null = null;
+
 export interface LogEntry { id: string; at: string; text: string; tone: 'info' | 'success' | 'warn' | 'error' }
 
 export type CameraView = 'iso' | 'top' | 'front' | 'right' | 'persp-reset';
 export type WorkspaceTab = '3d' | 'plan' | 'drawing';
+export type CloudStatus = 'not-configured' | 'signed-out' | 'syncing' | 'synced' | 'error';
 
 interface Ga1aState {
   projects: Ga1aProject[];
@@ -32,12 +45,29 @@ interface Ga1aState {
   workspaceTab: WorkspaceTab;
   cameraCmd: { view: CameraView; nonce: number } | null;
   assistantOpen: boolean;
+  /** Signed-in cloud user (Supabase Auth), or null in local mode. */
+  user: CloudUser | null;
+  authReady: boolean;
+  booted: boolean;
+  bootStep: string;
+  cloudStatus: CloudStatus;
+  lastSyncedAt: string | null;
+  authOpen: boolean;
+  screenshotNonce: number;
   leftOpen: boolean;
   rightOpen: boolean;
   generatorOpen: boolean;
   customiseOpen: boolean;
 
-  init: () => void;
+  init: () => Promise<void>;
+  setAuthOpen: (v: boolean) => void;
+  signInUser: (email: string, password: string) => Promise<AuthResult>;
+  signUpUser: (email: string, password: string) => Promise<AuthResult>;
+  signInGoogleUser: () => Promise<AuthResult>;
+  resetPasswordUser: (email: string) => Promise<AuthResult>;
+  signOut: () => Promise<void>;
+  syncNow: () => Promise<void>;
+  requestScreenshot: () => void;
   createNewProject: (name: string, studio: StudioId, template: NonNullable<Parameters<typeof createProject>[2]>, units: UnitSystem, environment?: EnvId) => string;
   importProjectData: (text: string, filename?: string) => boolean;
   openProject: (id: string) => void;
@@ -84,11 +114,104 @@ interface Ga1aState {
   persist: () => void;
 }
 
+/** Honest save-pill wording: local write and cloud sync are reported separately. */
+export function savePillLabel(s: {
+  saveStatus: Ga1aState['saveStatus']; cloudStatus: CloudStatus; hasUser: boolean;
+  lastSavedAt: string | null; lastSyncedAt: string | null;
+}): string {
+  const at = (iso: string | null) => (iso ? ` ${new Date(iso).toLocaleTimeString()}` : '');
+  if (s.saveStatus === 'saving') return 'Saving locally…';
+  if (s.saveStatus === 'error') return 'Save failed — see log';
+  if (s.hasUser) {
+    if (s.cloudStatus === 'syncing') return 'Syncing to cloud…';
+    if (s.cloudStatus === 'error') return `Saved locally${at(s.lastSavedAt)} · cloud sync failed`;
+    if (s.cloudStatus === 'synced') return `Saved · cloud synced${at(s.lastSyncedAt)}`;
+    return `Saved locally${at(s.lastSavedAt)} · cloud pending`;
+  }
+  if (s.saveStatus === 'saved') {
+    return isSupabaseConfigured
+      ? `Saved locally${at(s.lastSavedAt)} — sign in to sync`
+      : `Saved locally${at(s.lastSavedAt)}`;
+  }
+  return isSupabaseConfigured ? 'Local workspace — sign in for cloud sync' : 'Local workspace — cloud not configured';
+}
+
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 
 export const useGa1a = create<Ga1aState>((set, get) => {
+  const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+  let cloudTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const scheduleCloudSync = () => {
+    if (!get().user) return;
+    if (cloudTimer) clearTimeout(cloudTimer);
+    cloudTimer = setTimeout(() => { void syncDirtyToCloud(); }, 1200);
+  };
+
+  const syncDirtyToCloud = async () => {
+    const user = get().user;
+    if (!user) return;
+    const dirty = [...dirtyCloudIds];
+    const deleted = [...deletedCloudIds];
+    if (!dirty.length && !deleted.length) return;
+    dirtyCloudIds.clear();
+    deletedCloudIds.clear();
+    set({ cloudStatus: 'syncing' });
+    try {
+      for (const id of deleted) await deleteCloudProject(user.id, id);
+      const projects = get().projects;
+      for (const id of dirty) {
+        const proj = projects.find((x) => x.id === id);
+        if (proj) await upsertCloudProject(user.id, proj);
+      }
+      set({ cloudStatus: 'synced', lastSyncedAt: new Date().toISOString() });
+    } catch (e) {
+      dirty.forEach((id) => dirtyCloudIds.add(id));
+      deleted.forEach((id) => deletedCloudIds.add(id));
+      set({ cloudStatus: 'error' });
+      get().logMsg(`Cloud sync failed: ${(e as Error).message} — your local copy is safe and will retry on the next save.`, 'error');
+    }
+  };
+
+  const pullAndMerge = async (user: CloudUser) => {
+    set({ cloudStatus: 'syncing' });
+    try {
+      const remote = await fetchCloudProjects(user.id);
+      const res = mergeProjectLists(get().projects, remote);
+      set({
+        projects: res.merged, saveStatus: 'saved', lastSavedAt: new Date().toISOString(),
+        cloudStatus: 'synced', lastSyncedAt: new Date().toISOString(),
+      });
+      try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(res.merged)); } catch { /* local write retried by persist() */ }
+      res.merged.forEach((proj) => dirtyCloudIds.add(proj.id));
+      get().logMsg(
+        `Cloud sync complete: ${res.addedFromCloud} downloaded, ${res.updatedFromCloud} updated from cloud, ${res.keptLocal} local project(s) kept and uploading.`,
+        'success',
+      );
+      scheduleCloudSync();
+    } catch (e) {
+      set({ cloudStatus: 'error' });
+      get().logMsg(`Could not download cloud projects: ${(e as Error).message} Local projects are unchanged.`, 'error');
+    }
+  };
+
+  const handleAuthUser = (user: CloudUser | null) => {
+    const prev = get().user;
+    set({ user, authReady: true });
+    if (user) {
+      if (prev?.id !== user.id) {
+        get().logMsg(`Signed in as ${user.email}. Syncing your cloud projects…`, 'success');
+        void pullAndMerge(user);
+      }
+    } else if (isSupabaseConfigured) {
+      set({ cloudStatus: 'signed-out' });
+    }
+  };
+
   const scheduleSave = () => {
     set({ saveStatus: 'saving' });
+    const aid = get().activeId;
+    if (aid) dirtyCloudIds.add(aid);
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = setTimeout(() => get().persist(), 350);
   };
@@ -125,35 +248,68 @@ export const useGa1a = create<Ga1aState>((set, get) => {
     workspaceTab: '3d',
     cameraCmd: null,
     assistantOpen: false,
+    user: null,
+    authReady: false,
+    booted: false,
+    bootStep: 'Loading your workspace…',
+    cloudStatus: isSupabaseConfigured ? 'signed-out' : 'not-configured',
+    lastSyncedAt: null,
+    authOpen: false,
+    screenshotNonce: 0,
     leftOpen: true,
     rightOpen: true,
     generatorOpen: false,
     customiseOpen: false,
 
     init: () => {
-      try {
-        const raw = localStorage.getItem(PROJECTS_KEY);
-        const parsed: unknown[] = raw ? (JSON.parse(raw) as unknown[]) : [];
-        // Normalise through the validator so older saves gain environment/customisation defaults.
-        const valid = parsed
-          .map((entry) => validateProject(entry))
-          .filter((r) => r.ok && r.project)
-          .map((r) => r.project as Ga1aProject);
-        let ui: { pinnedIds?: string[]; leftOpen?: boolean; rightOpen?: boolean } = {};
-        try { ui = JSON.parse(localStorage.getItem(UI_KEY) ?? '{}'); } catch { ui = {}; }
-        set({
-          projects: valid,
-          pinnedIds: Array.isArray(ui.pinnedIds) ? ui.pinnedIds : [],
-          leftOpen: ui.leftOpen !== false,
-          rightOpen: ui.rightOpen !== false,
-          saveStatus: valid.length ? 'saved' : 'not-configured-cloud',
-          lastSavedAt: valid.length ? new Date().toISOString() : null,
-        });
-        get().logMsg(valid.length ? `Restored ${valid.length} project${valid.length === 1 ? '' : 's'} from this browser.` : 'No local projects yet — create your first one.', 'info');
-      } catch {
-        set({ saveStatus: 'error' });
-        get().logMsg('Could not read saved projects from this browser.', 'error');
-      }
+      if (initPromise) return initPromise;
+      initPromise = (async () => {
+        try {
+          set({ bootStep: 'Loading your workspace…' });
+          const raw = localStorage.getItem(PROJECTS_KEY);
+          const parsed: unknown[] = raw ? (JSON.parse(raw) as unknown[]) : [];
+          // Normalise through the validator so older saves gain environment/customisation defaults.
+          const valid = parsed
+            .map((entry) => validateProject(entry))
+            .filter((r) => r.ok && r.project)
+            .map((r) => r.project as Ga1aProject);
+          let ui: { pinnedIds?: string[]; leftOpen?: boolean; rightOpen?: boolean } = {};
+          try { ui = JSON.parse(localStorage.getItem(UI_KEY) ?? '{}'); } catch { ui = {}; }
+          set({
+            projects: valid,
+            pinnedIds: Array.isArray(ui.pinnedIds) ? ui.pinnedIds : [],
+            leftOpen: ui.leftOpen !== false,
+            rightOpen: ui.rightOpen !== false,
+            saveStatus: valid.length ? 'saved' : 'not-configured-cloud',
+            lastSavedAt: valid.length ? new Date().toISOString() : null,
+          });
+          get().logMsg(valid.length ? `Restored ${valid.length} project${valid.length === 1 ? '' : 's'} from this browser.` : 'No local projects yet — create your first one.', 'info');
+        } catch {
+          set({ saveStatus: 'error' });
+          get().logMsg('Could not read saved projects from this browser.', 'error');
+        }
+
+        if (isSupabaseConfigured) {
+          try {
+            set({ bootStep: 'Checking your cloud session…' });
+            const existing = await getSessionUser().catch(() => null);
+            if (existing) handleAuthUser(existing);
+            else set({ user: null, authReady: true, cloudStatus: 'signed-out' });
+            authUnsubscribe ??= onAuthChange(handleAuthUser);
+            get().logMsg('Cloud sign-in is available — your projects sync to your account when you sign in.', 'info');
+          } catch {
+            set({ authReady: true, cloudStatus: 'signed-out' });
+          }
+        } else {
+          set({ authReady: true, cloudStatus: 'not-configured' });
+        }
+
+        // Keep the branded loading screen up briefly so boot feels intentional, not flickery.
+        set({ bootStep: 'Preparing the 3D viewport…' });
+        await delay(1000);
+        set({ booted: true, bootStep: '' });
+      })();
+      return initPromise;
     },
 
     persist: () => {
@@ -161,6 +317,7 @@ export const useGa1a = create<Ga1aState>((set, get) => {
         localStorage.setItem(PROJECTS_KEY, JSON.stringify(get().projects));
         localStorage.setItem(UI_KEY, JSON.stringify({ pinnedIds: get().pinnedIds, leftOpen: get().leftOpen, rightOpen: get().rightOpen }));
         set({ saveStatus: 'saved', lastSavedAt: new Date().toISOString() });
+        scheduleCloudSync();
       } catch (e) {
         set({ saveStatus: 'error' });
         get().logMsg(`Save failed: ${(e as Error).message}`, 'error');
@@ -199,6 +356,8 @@ export const useGa1a = create<Ga1aState>((set, get) => {
 
     deleteProject: (id) => {
       const p = get().projects.find((x) => x.id === id);
+      deletedCloudIds.add(id);
+      dirtyCloudIds.delete(id);
       set((s) => ({
         projects: s.projects.filter((x) => x.id !== id),
         pinnedIds: s.pinnedIds.filter((x) => x !== id),
@@ -219,6 +378,7 @@ export const useGa1a = create<Ga1aState>((set, get) => {
         objects: cloneObjects(src.objects).map((o) => ({ ...o, id: createId('obj') })),
         checkpoints: [],
       };
+      dirtyCloudIds.add(copy.id);
       set((s) => ({ projects: [copy, ...s.projects] }));
       scheduleSave();
       get().logMsg(`Duplicated “${src.name}”.`, 'success');
@@ -401,6 +561,13 @@ export const useGa1a = create<Ga1aState>((set, get) => {
         checkpoints: [...p.checkpoints, { id: createId('chk'), label: label.trim() || `Checkpoint ${p.checkpoints.length + 1}`, at: new Date().toISOString(), objects: cloneObjects(p.objects) }],
       }));
       get().logMsg('Checkpoint saved. Restore never overwrites without a history step.', 'success');
+      const userNow = get().user;
+      const activeNow = get().projects.find((x) => x.id === get().activeId);
+      if (userNow && activeNow) {
+        void insertCheckpointRevision(userNow.id, activeNow.id, label.trim() || `Checkpoint ${activeNow.checkpoints.length}`, activeNow)
+          .then(() => get().logMsg('Checkpoint backed up to the cloud.', 'success'))
+          .catch((e: Error) => get().logMsg(`Checkpoint cloud backup failed: ${e.message} (local checkpoint kept).`, 'warn'));
+      }
     },
     restoreCheckpoint: (checkpointId) => {
       const active = get().projects.find((p) => p.id === get().activeId);
@@ -408,6 +575,24 @@ export const useGa1a = create<Ga1aState>((set, get) => {
       if (!chk || !active) return;
       withHistory(`Restored checkpoint “${chk.label}” (undo returns here).`, () =>
         mutateActive((p) => ({ ...p, objects: cloneObjects(chk.objects) })));
+    },
+
+    setAuthOpen: (authOpen) => set({ authOpen }),
+    requestScreenshot: () => set((s) => ({ screenshotNonce: s.screenshotNonce + 1 })),
+    signInUser: async (email, password) => signInWithEmail(email, password),
+    signUpUser: async (email, password) => signUpWithEmail(email, password),
+    signInGoogleUser: async () => signInWithGoogle(),
+    resetPasswordUser: async (email) => sendPasswordReset(email),
+    signOut: async () => {
+      await signOutUser();
+      set({ user: null, cloudStatus: isSupabaseConfigured ? 'signed-out' : 'not-configured' });
+      get().logMsg('Signed out. Your projects remain saved in this browser — sign in again any time to sync.', 'info');
+    },
+    syncNow: async () => {
+      const user = get().user;
+      if (!user) { get().logMsg('Sign in to sync with the cloud.', 'warn'); return; }
+      get().projects.forEach((proj) => dirtyCloudIds.add(proj.id));
+      await pullAndMerge(user);
     },
 
     logMsg: (text, tone = 'info') => {

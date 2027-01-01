@@ -6,8 +6,10 @@ import { dimensions, environmentById } from '../lib/domain';
 import { createRng } from '../lib/generator';
 import { primitiveGeometry } from '../lib/geometry3d';
 import { useGa1a, type CameraView } from '../lib/store';
+import { downloadFile } from '../lib/exporters';
 
 type EngineState = {
+  renderer: THREE.WebGLRenderer;
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
   controls: OrbitControls;
@@ -34,6 +36,9 @@ interface Props {
   envIntensity: number;
   shadows: boolean;
   snapStep: number;
+  /** Increment to capture a PNG of the current view. */
+  screenshotNonce?: number;
+  projectName?: string;
 }
 
 /**
@@ -43,7 +48,7 @@ interface Props {
  * tessellates and renders it, and reports transient drag patches that become
  * a single undo step on pointer-up.
  */
-export default function Viewport3D({ objects, selectedId, showGrid, showAxes, cameraCmd, environment, envIntensity, shadows, snapStep }: Props) {
+export default function Viewport3D({ objects, selectedId, showGrid, showAxes, cameraCmd, environment, envIntensity, shadows, snapStep, screenshotNonce = 0, projectName = 'ga1a' }: Props) {
   const snapStepRef = useRef(snapStep);
   snapStepRef.current = snapStep;
   const hostRef = useRef<HTMLDivElement>(null);
@@ -59,7 +64,7 @@ export default function Viewport3D({ objects, selectedId, showGrid, showAxes, ca
     const camera = new THREE.PerspectiveCamera(46, 1, 0.1, 300);
     camera.position.set(9, 7.5, 9);
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -112,7 +117,7 @@ export default function Viewport3D({ objects, selectedId, showGrid, showAxes, ca
     scene.add(axes);
 
     const engine: EngineState = {
-      scene, camera, controls, sun, hemi, ground, envGroup: null,
+      renderer, scene, camera, controls, sun, hemi, ground, envGroup: null,
       meshes: new Map<string, THREE.Mesh>(),
       signatures: new Map<string, string>(),
       selectionBox: null,
@@ -246,6 +251,22 @@ export default function Viewport3D({ objects, selectedId, showGrid, showAxes, ca
       engineRef.current = null;
     };
   }, []);
+
+  // ---- PNG screenshot on demand -------------------------------------------
+  useEffect(() => {
+    if (!screenshotNonce) return;
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.controls.update();
+    engine.renderer.render(engine.scene, engine.camera);
+    engine.renderer.domElement.toBlob((blob) => {
+      if (!blob) { useGa1a.getState().logMsg('PNG screenshot failed in this browser.', 'error'); return; }
+      const filename = `${projectName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'ga1a'}-view.png`;
+      downloadFile(filename, blob, 'image/png');
+      useGa1a.getState().logMsg('Exported PNG screenshot of the 3D view.', 'success');
+    }, 'image/png');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screenshotNonce]);
 
   // ---- sync meshes from the model -----------------------------------------
   useEffect(() => {

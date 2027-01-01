@@ -25,7 +25,7 @@ npm run build      # production build to dist/ (Vercel-ready, see vercel.json)
 
 No environment variables are required for local use. Projects autosave to the
 browser's local storage and the UI labels that honestly (“Saved locally”) —
-it never claims a cloud save that didn't happen.
+it never claims a cloud save that didn't happen (local and cloud states are labelled separately).
 
 ## What's genuinely functional
 
@@ -58,23 +58,35 @@ phases — see [`docs/ROADMAP.md`](docs/ROADMAP.md) and the Linear project
 **GA1A** (team `OMN`). Nothing in GA1A claims code compliance, airworthiness,
 or manufacture-readiness.
 
-## Cloud sync (Supabase) — ready, one step from you
+## Cloud storage & login (Supabase) — built, backend provisioning pending a free slot
 
-The data layer is prepared but **not yet provisioned** (creating it needs a
-database password chosen by the project owner — GA1A does not invent
-credentials):
+Accounts and cloud sync are **implemented in the app** (`src/lib/cloud.ts`):
+email/password + Google sign-in, password reset, per-account project sync
+(last-write-wins merge by `updatedAt`, tombstoned deletes, checkpoint
+backups in `ga1a_revisions`), and a branded landing + loading experience.
+Provisioning the dedicated Supabase project is currently blocked by
+Supabase's free-plan limit (2 active projects per member — the org's slots
+are taken by unrelated projects). To switch it on:
 
-1. In Supabase (org *Damian's Org*), create a project named **`ga1a`**
-   (region suggestion: `eu-west-1`, closest active region you already use).
-2. Apply [`supabase/migrations/20270101000000_ga1a_core.sql`](supabase/migrations/20270101000000_ga1a_core.sql)
-   — `ga1a_projects` + `ga1a_revisions` tables storing the versioned `.ga1a`
-   JSON, owner-only RLS, private `ga1a-assets` storage bucket.
-3. Copy `.env.example` → `.env.local`, set `VITE_SUPABASE_URL` +
-   `VITE_SUPABASE_ANON_KEY` (Project Settings → API). **Never** the
-   service-role key in a `VITE_` variable.
-4. Redeploy. Auth + sync land in Phase 1 (Linear issue tracks this).
+1. Free a slot (pause/delete an inactive free project, or upgrade), then in
+   Supabase (org *Damian's Org*) create a project named **`ga1a`**
+   (region suggestion: `eu-west-1`).
+2. Apply both migrations in order:
+   [`20270101000000_ga1a_core.sql`](supabase/migrations/20270101000000_ga1a_core.sql)
+   then [`20270102000000_ga1a_cloud_local_id.sql`](supabase/migrations/20270102000000_ga1a_cloud_local_id.sql)
+   — `ga1a_projects` (+ `local_id` upsert key) + `ga1a_revisions`, owner-only
+   RLS, private `ga1a-assets` storage bucket.
+3. In Auth settings: Site URL `https://ga1a.vercel.app`, redirect allow-list
+   for `https://ga1a.vercel.app/**` and `http://localhost:5173/**`. (For the
+   smoothest first-run experience you may enable "Confirm email = off"
+   during evaluation; turn it back on for production.)
+4. Set `VITE_SUPABASE_URL` + `VITE_SUPABASE_ANON_KEY` (publishable key is
+   fine) in `.env.local` / Vercel env. **Never** the service-role key.
+5. Redeploy. Sign-in appears in the topbars; projects sync automatically
+   (the save pill reports local vs cloud state separately and honestly).
 
-Until then the app is fully functional in local-browser mode.
+Until then the app is fully functional in local-browser mode and the UI
+says so plainly. See [`docs/CLOUD.md`](docs/CLOUD.md).
 
 ## Deploy (Vercel)
 
@@ -83,7 +95,7 @@ npm run build   # or import this repo in Vercel: Framework = Vite, root as-is
 ```
 
 `vercel.json` already sets framework/build/output. SPA routing uses the URL
-hash (`#/studio/<id>`), so no rewrite rules are needed. Heavy geometry/simulation
+hash (`#/`, `#/app`, `#/studio/<id>`), so no rewrite rules are needed. Heavy geometry/simulation
 work must **not** run in Vercel functions — the roadmap puts that in a
 dedicated geometry worker (spec §7.2).
 
@@ -93,10 +105,11 @@ dedicated geometry worker (spec §7.2).
 src/lib/domain.ts      framework-free project model, templates, units, validation
 src/lib/store.ts       Zustand store: projects, undo/redo, checkpoints, autosave
 src/lib/geometry3d.ts  the ONE place primitives become display meshes (viewport + STL)
-src/lib/exporters.ts   .ga1a JSON · STL · plan SVG · drawing-sheet SVG
+src/lib/exporters.ts   .ga1a JSON · STL · OBJ · plan SVG · drawing-sheet SVG · PNG via viewport
+src/lib/cloud.ts       Supabase auth + project sync (optional at runtime, unit-tested merge)
 src/lib/assistant.ts   previewable natural-language operations
 src/lib/generator.ts   seeded complete-model generation + explainable auto-completion
-src/components/        Viewport3D (Three.js), Studio, Dashboard, PlanDrawing
+src/components/        Landing + LoadingScreen, AuthPanel, Viewport3D (Three.js), Studio, Dashboard, PlanDrawing
 docs/ARCHITECTURE.md   data model, operation map, service boundaries
 docs/decisions/        ADRs (stack, geometry kernel strategy, persistence)
 ```
@@ -109,8 +122,9 @@ Three.js is the **renderer**, not a CAD kernel. The precise-geometry path
 
 - **No B-rep/STEP yet.** Geometry is renderer tessellation; there are no
   fillets, constraints, booleans, or sketch solver. STL is the mesh export.
-- **Local persistence only** until the Supabase step above is done; no accounts,
-  sharing, or multiplayer in this build.
+- **Cloud accounts need the Supabase step above.** Until provisioned, persistence
+  is this browser's local storage only; no sharing links resolve across devices
+  and there is no multiplayer/collaboration yet.
 - **Drawings are concept-grade**: orthographic projections without dimension
   lines/tolerances yet (roadmap Phase 3). Footprints in the plan ignore
   shape rotation (documented in the UI).

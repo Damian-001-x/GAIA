@@ -1,50 +1,69 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import Dashboard from './components/Dashboard';
+import Landing from './components/Landing';
+import LoadingScreen from './components/LoadingScreen';
 import Studio from './components/Studio';
+import AuthPanel from './components/AuthPanel';
 import { useGa1a } from './lib/store';
-import { isSupabaseConfigured, SUPABASE_SETUP_HINT } from './lib/supabase';
 import { getCustomisation } from './lib/domain';
 
 const studioHash = (id: string) => `#/studio/${encodeURIComponent(id)}`;
 
+/**
+ * Hash routing (no router dependency needed for this SPA):
+ *   `#/`             → landing page (public marketing surface)
+ *   `#/app`          → workspace dashboard (projects)
+ *   `#/studio/<id>`  → studio for a project (deep-linkable, shareable)
+ *   `#/login`        → landing + sign-in dialog
+ * The branded loading screen covers boot while local projects load and
+ * the cloud session is checked (store.init).
+ */
 export default function App() {
   const activeId = useGa1a((s) => s.activeId);
   const projects = useGa1a((s) => s.projects);
+  const booted = useGa1a((s) => s.booted);
+  const [hash, setHash] = useState(() => window.location.hash);
 
   useEffect(() => {
-    useGa1a.getState().init();
-    if (isSupabaseConfigured) {
-      useGa1a.getState().logMsg('Supabase keys detected — cloud sync activates with Auth (Phase 1). Local saves remain authoritative in this build.');
-    } else {
-      useGa1a.getState().logMsg(`Cloud sync not configured. ${SUPABASE_SETUP_HINT}`, 'info');
-    }
-    // Deep-link support: #/studio/<project-id>
-    const fromHash = () => {
+    const applyHash = () => {
+      setHash(window.location.hash);
+      const s = useGa1a.getState();
       const m = window.location.hash.match(/^#\/studio\/(.+)$/);
       if (m) {
         const id = decodeURIComponent(m[1]);
-        const s = useGa1a.getState();
         if (s.activeId !== id && s.projects.some((p) => p.id === id)) s.openProject(id);
       }
+      if (window.location.hash === '#/login') s.setAuthOpen(true);
     };
-    fromHash();
-    window.addEventListener('hashchange', fromHash);
-    return () => window.removeEventListener('hashchange', fromHash);
+    let alive = true;
+    void useGa1a.getState().init().then(() => { if (alive) applyHash(); });
+    const onHash = () => applyHash();
+    window.addEventListener('hashchange', onHash);
+    return () => { alive = false; window.removeEventListener('hashchange', onHash); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Keep the URL in sync with the open project without firing hashchange loops.
   useEffect(() => {
-    const target = activeId ? studioHash(activeId) : '#/';
-    if (window.location.hash !== target) {
-      // replaceState keeps the back button sane without firing our listener.
-      window.history.replaceState(null, '', target);
+    if (!booted) return;
+    const h = window.location.hash;
+    if (activeId) {
+      const target = studioHash(activeId);
+      if (h !== target) {
+        window.history.replaceState(null, '', target);
+        setHash(target);
+      }
+    } else if (h.startsWith('#/studio/')) {
+      window.history.replaceState(null, '', '#/app');
+      setHash('#/app');
     }
-  }, [activeId]);
+  }, [activeId, booted]);
 
-  // Warn before losing unsaved local work (§10.1) — saves are debounced 350ms.
+  // Warn before losing unsaved work — local saves debounce 350ms, cloud 1.2s.
   useEffect(() => {
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (useGa1a.getState().saveStatus === 'saving') {
+      const s = useGa1a.getState();
+      if (s.saveStatus === 'saving' || s.cloudStatus === 'syncing') {
         e.preventDefault();
         e.returnValue = '';
       }
@@ -55,13 +74,25 @@ export default function App() {
 
   const activeProject = activeId ? projects.find((p) => p.id === activeId) : undefined;
   const cust = getCustomisation(activeProject ?? null);
+
+  if (!booted) {
+    return (
+      <div className="app-shell theme-dark density-comfortable" data-theme="dark">
+        <LoadingScreen />
+      </div>
+    );
+  }
+
+  const isApp = hash.startsWith('#/app') || hash.startsWith('#/dashboard') || hash.startsWith('#/studio/');
+
   return (
     <div
       className={`app-shell theme-${cust.theme} density-${cust.density}`}
       data-theme={cust.theme}
       style={{ ['--accent' as string]: cust.accent } as React.CSSProperties}
     >
-      {activeId ? <Studio /> : <Dashboard />}
+      {activeId ? <Studio /> : isApp ? <Dashboard /> : <Landing />}
+      <AuthPanel />
     </div>
   );
 }

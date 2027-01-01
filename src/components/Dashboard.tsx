@@ -1,11 +1,13 @@
 import { useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, Box, Car, Copy, Cpu, Factory, FileJson, FolderOpen, Landmark, Package, Pin,
+  AlertTriangle, Box, Car, Copy, Cpu, Factory, FileJson, FolderOpen, Home, Landmark, Package, Pin,
   Plane, Plus, Sparkles, Trash2, Building2, Wrench,
 } from 'lucide-react';
 import type { EnvId, Ga1aProject, StudioId, UnitSystem } from '../lib/domain';
 import { ENVIRONMENTS, STUDIOS, dimensions, studioById } from '../lib/domain';
-import { useGa1a } from '../lib/store';
+import { savePillLabel, useGa1a } from '../lib/store';
+import { UserChip } from './AuthPanel';
+import { isSupabaseConfigured } from '../lib/supabase';
 
 const STUDIO_ICONS: Record<StudioId, typeof Box> = {
   core: Box, architecture: Building2, mechanical: Wrench, product: Package,
@@ -49,6 +51,9 @@ export default function Dashboard() {
   const log = useGa1a((s) => s.log);
   const saveStatus = useGa1a((s) => s.saveStatus);
   const lastSavedAt = useGa1a((s) => s.lastSavedAt);
+  const cloudStatus = useGa1a((s) => s.cloudStatus);
+  const lastSyncedAt = useGa1a((s) => s.lastSyncedAt);
+  const user = useGa1a((s) => s.user);
   const { createNewProject, openProject, deleteProject, duplicateProject, togglePin, importProjectData } = useGa1a.getState();
 
   const [name, setName] = useState('Harbour workshop concept');
@@ -83,14 +88,15 @@ export default function Dashboard() {
   return (
     <div className="dashboard">
       <header className="topnav">
-        <div className="brand"><span className="brand-mark">G<span>1</span>A</span><span className="brand-sub">Universal Design &amp; Engineering</span></div>
+        <button className="brand brand-link-btn" onClick={() => { window.location.hash = '#/'; }} title="GA1A home page" aria-label="GA1A home page">
+          <span className="brand-mark">G<span>1</span>A</span><span className="brand-sub">Universal Design &amp; Engineering</span>
+        </button>
         <div className="topnav-right">
-          <span className={`save-pill ${saveStatus}`}>
-            {saveStatus === 'saved' ? `Saved locally${lastSavedAt ? ` · ${new Date(lastSavedAt).toLocaleTimeString()}` : ''}`
-              : saveStatus === 'saving' ? 'Saving…'
-              : saveStatus === 'error' ? 'Save failed — see log'
-              : 'Local workspace — cloud sync not configured'}
+          <span className={`save-pill ${cloudStatus === 'error' ? 'error' : cloudStatus === 'synced' ? 'saved' : saveStatus}`} title={user ? `Signed in as ${user.email}` : isSupabaseConfigured ? 'Sign in to sync projects to the cloud' : 'Cloud accounts are not configured in this build'}>
+            {savePillLabel({ saveStatus, cloudStatus, hasUser: Boolean(user), lastSavedAt, lastSyncedAt })}
           </span>
+          <button className="btn ghost" onClick={() => { window.location.hash = '#/'; }} title="Home page"><Home size={16} /> Home</button>
+          <UserChip />
           <button className="btn ghost" onClick={() => fileRef.current?.click()}><FileJson size={16} /> Import .ga1a</button>
           <input ref={fileRef} type="file" accept=".ga1a,.json,application/json" hidden onChange={(e) => { void onImport(e.target.files?.[0]); e.target.value = ''; }} />
         </div>
@@ -141,7 +147,11 @@ export default function Dashboard() {
             </select>
           </label>
           <button className="btn primary big" type="submit"><Icon size={18} /> Create &amp; open studio</button>
-          <p className="fineprint">Saved to this browser automatically. Connect Supabase (see README) to sync across devices.</p>
+          <p className="fineprint">{user
+            ? 'Saved to this browser and synced to your cloud account automatically.'
+            : isSupabaseConfigured
+              ? 'Saved to this browser automatically — sign in (top right) to sync across devices.'
+              : 'Saved to this browser automatically.'}</p>
         </form>
       </section>
 
@@ -221,7 +231,7 @@ export default function Dashboard() {
           <ul className="boundaries">
             <li>Display meshes, not a certified CAD kernel — STEP/B-rep is a later geometry-service milestone.</li>
             <li>Concept templates (house, car, aircraft…) are starting shapes, never build- or flight-ready designs.</li>
-            <li>No account or cloud sync until Supabase is connected (migration + env docs in the repo).</li>
+            <li>Cloud sync is per-account and last-write-wins per project — an offline copy always remains on each device.</li>
           </ul>
         </div>
       </section>
