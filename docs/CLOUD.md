@@ -1,13 +1,24 @@
 # GA1A cloud storage & login — runbook
 
-Status: **implemented in the app** (`src/lib/cloud.ts`, auth dialog, sync in
-`src/lib/store.ts`). Backend provisioning is pending one thing: Supabase's
-free plan allows **2 active projects per member**, and the org's slots are
-currently used by unrelated projects (attempting to create `ga1a` on
-2027-01-01 returned the free-plan limit error). Proving a slot — pausing or
-deleting an inactive free project, or upgrading — unblocks step 1 below.
+Status: **LIVE** (2027-01-01). The backend is the repurposed **X-01**
+project (renamed `ga1a`, ref `bfwumtljdvoiybfgggyv`, eu-west-1) in org
+*Damian's Org*, restored in the dashboard by the owner (the Management API
+returns 403 on `restore_project`; creating works, restoring paused
+projects is dashboard-only). GA1A tables are namespaced `ga1a_*`, so the
+project's previous app (`nexus_core_tables`) is untouched. Migrations
+`ga1a_core` + `ga1a_cloud_local_id` are applied; Auth Site URL /
+redirects are configured; email auto-confirm is currently ON (turn it on
+in the dashboard → Authentication for production hardening); the Google
+provider still needs an OAuth client (optional). Vercel env vars
+`VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` (publishable key) are set
+for production/preview/development and production was redeployed
+(`dpl_9LWfZ8dBeiWTLbBDPVZX4UaVGHak`, READY/PROMOTED at ga1a.vercel.app).
+Verified via SQL: tables/columns/RLS/policies/bucket present; smoke
+user+project insert and cascade cleanup both behaved (REST-level smoke
+test not possible from the sandbox, whose network blocks `*.supabase.co`;
+the browser app connects directly).
 
-## Switch cloud on (≈10 minutes once a slot is free)
+## Reproducing / moving the backend (≈10 minutes)
 
 1. Supabase (org *Damian's Org*) → create project **`ga1a`**, region
    `eu-west-1`, plan free.

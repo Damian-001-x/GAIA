@@ -58,38 +58,35 @@ phases — see [`docs/ROADMAP.md`](docs/ROADMAP.md) and the Linear project
 **GA1A** (team `OMN`). Nothing in GA1A claims code compliance, airworthiness,
 or manufacture-readiness.
 
-## Cloud storage & login (Supabase) — built, backend provisioning pending a free slot
+## Cloud storage & login (Supabase) — live
 
-Accounts and cloud sync are **implemented in the app** (`src/lib/cloud.ts`):
-email/password + Google sign-in, password reset, per-account project sync
-(last-write-wins merge by `updatedAt`, tombstoned deletes, checkpoint
-backups in `ga1a_revisions`), and a branded landing + loading experience.
-Provisioning is blocked on two owner-side items: Supabase's free-plan limit
-(2 active projects per member — the org's slots are taken by unrelated
-projects) and the fact that restoring a paused project is a
-dashboard-only action (the Management API returns 403 for it). The agreed
-path is to restore the inactive **X-01** project in the Supabase dashboard
-and use it as GA1A's backend. To switch it on:
+Accounts and cloud sync are **live**: email/password sign-up & sign-in,
+password reset, per-account project sync (last-write-wins merge by
+`updatedAt`, tombstoned deletes, checkpoint backups in `ga1a_revisions`),
+plus the branded landing + loading experience. The backend is the
+repurposed **X-01** project (renamed `ga1a`, ref `bfwumtljdvoiybfgggyv`,
+eu-west-1) in org *Damian's Org* — GA1A tables are namespaced `ga1a_*`, so
+that project's previous app data is untouched. (The free plan allows 2
+active projects per member; restoring paused projects is dashboard-only,
+which is why X-01 was restored by hand.)
 
-1. Free a slot: restore the inactive **X-01** project in the dashboard
-   (Projects → X-01 → Restore), or pause/delete another free project — then
-   a project named **`ga1a`** in `eu-west-1` can be created if needed.
-2. Apply both migrations in order:
+1. Migrations applied in order:
    [`20270101000000_ga1a_core.sql`](supabase/migrations/20270101000000_ga1a_core.sql)
    then [`20270102000000_ga1a_cloud_local_id.sql`](supabase/migrations/20270102000000_ga1a_cloud_local_id.sql)
    — `ga1a_projects` (+ `local_id` upsert key) + `ga1a_revisions`, owner-only
    RLS, private `ga1a-assets` storage bucket.
-3. In Auth settings: Site URL `https://ga1a.vercel.app`, redirect allow-list
-   for `https://ga1a.vercel.app/**` and `http://localhost:5173/**`. (For the
-   smoothest first-run experience you may enable "Confirm email = off"
-   during evaluation; turn it back on for production.)
-4. Set `VITE_SUPABASE_URL` + `VITE_SUPABASE_ANON_KEY` (publishable key is
-   fine) in `.env.local` / Vercel env. **Never** the service-role key.
-5. Redeploy. Sign-in appears in the topbars; projects sync automatically
-   (the save pill reports local vs cloud state separately and honestly).
+2. Auth configured: Site URL `https://ga1a.vercel.app`, redirect allow-list
+   for production + `localhost:5173` + branch preview. Email confirmation is
+   currently **off** (auto-confirm) for smooth first-run — turn it on in the
+   dashboard for production hardening. Google sign-in needs a Google OAuth
+   client configured in Supabase Auth (optional; the button errors honestly
+   until then).
+3. `VITE_SUPABASE_URL` + `VITE_SUPABASE_ANON_KEY` (publishable key) are set
+   in Vercel (production/preview/development) and `.env.local`. **Never** the
+   service-role key.
 
-Until then the app is fully functional in local-browser mode and the UI
-says so plainly. See [`docs/CLOUD.md`](docs/CLOUD.md).
+Sign in from any topbar; projects then sync automatically and the save pill
+reports local vs cloud state separately. See [`docs/CLOUD.md`](docs/CLOUD.md).
 
 ## Deploy (Vercel)
 
@@ -125,9 +122,10 @@ Three.js is the **renderer**, not a CAD kernel. The precise-geometry path
 
 - **No B-rep/STEP yet.** Geometry is renderer tessellation; there are no
   fillets, constraints, booleans, or sketch solver. STL is the mesh export.
-- **Cloud accounts need the Supabase step above.** Until provisioned, persistence
-  is this browser's local storage only; no sharing links resolve across devices
-  and there is no multiplayer/collaboration yet.
+- **Cloud sync is per-account, last-write-wins per project.** Simultaneous
+  edits on two devices resolve by `updatedAt` (no realtime co-editing yet);
+  a local offline copy always remains on each device. Google sign-in needs
+  an OAuth client configured in Supabase Auth.
 - **Drawings are concept-grade**: orthographic projections without dimension
   lines/tolerances yet (roadmap Phase 3). Footprints in the plan ignore
   shape rotation (documented in the UI).

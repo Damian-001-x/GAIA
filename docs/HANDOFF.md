@@ -11,7 +11,7 @@ Everything connected, in one place. Repo: **Damian-001-x/GAIA**, branch
 | Product spec | `docs/product-spec.md` (also in Drive, below) |
 | Drive folder | “GA1A — Universal Design & Engineering Platform” — https://drive.google.com/drive/folders/1aS05gb6mUOjK42NrzZtijqKZWsd146hM (README, spec, this handoff) |
 | Linear | Project **GA1A** (team OMN / Omniverse.x) — https://linear.app/omniversex/project/ga1a-7df6f1b5b0f0 |
-| Supabase | Org *Damian's Org* (`xohvtjahcnfpqjrgqdrs`). **No GA1A backend live yet.** Owner chose to repurpose inactive **X-01** (`bfwumtljdvoiybfgggyv`), but the connector API returns 403 on `restore_project` (also for `mythos-codex`) — paused-project restore is dashboard-only. **Owner next step: restore X-01 in the Supabase dashboard**, then provisioning (migrations, auth config, Vercel env) completes immediately. App-side auth + sync implemented (`src/lib/cloud.ts`); runbook in `docs/CLOUD.md`. |
+| Supabase | Org *Damian's Org* (`xohvtjahcnfpqjrgqdrs`). **GA1A backend LIVE** on repurposed X-01 (renamed `ga1a`, ref `bfwumtljdvoiybfgggyv`, eu-west-1, URL `https://bfwumtljdvoiybfgggyv.supabase.co`): migrations `ga1a_core` + `ga1a_cloud_local_id` applied, RLS on, auth configured for ga1a.vercel.app + localhost:5173, email auto-confirm ON (turn on for hardening), Google provider not yet configured. Vercel env vars set; production `dpl_9LWfZ8dBeiWTLbBDPVZX4UaVGHak` READY/PROMOTED. |
 | Vercel | Project `ga1a` created + branch deployment **READY** from `arena/842671f6-gaia` @b39cf1f: https://ga1a.vercel.app (team SSO protection may apply on .vercel.app). Git-link after merge — OMN-124. |
 
 ## Linear work items
