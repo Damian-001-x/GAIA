@@ -24,6 +24,10 @@ export default function App() {
   const projects = useGa1a((s) => s.projects);
   const booted = useGa1a((s) => s.booted);
   const [hash, setHash] = useState(() => window.location.hash);
+  // Becomes true once the post-init hash has been applied. Until then the
+  // URL-sync effect must not downgrade a deep-linked #/studio/<id> reload
+  // to #/app before applyHash() has had a chance to open that project.
+  const [routeReady, setRouteReady] = useState(false);
 
   useEffect(() => {
     const applyHash = () => {
@@ -37,7 +41,7 @@ export default function App() {
       if (window.location.hash === '#/login') s.setAuthOpen(true);
     };
     let alive = true;
-    void useGa1a.getState().init().then(() => { if (alive) applyHash(); });
+    void useGa1a.getState().init().then(() => { if (alive) { applyHash(); setRouteReady(true); } });
     const onHash = () => applyHash();
     window.addEventListener('hashchange', onHash);
     return () => { alive = false; window.removeEventListener('hashchange', onHash); };
@@ -46,7 +50,7 @@ export default function App() {
 
   // Keep the URL in sync with the open project without firing hashchange loops.
   useEffect(() => {
-    if (!booted) return;
+    if (!booted || !routeReady) return;
     const h = window.location.hash;
     if (activeId) {
       const target = studioHash(activeId);
@@ -58,7 +62,7 @@ export default function App() {
       window.history.replaceState(null, '', '#/app');
       setHash('#/app');
     }
-  }, [activeId, booted]);
+  }, [activeId, booted, routeReady]);
 
   // Local-first error capture (§14.2): log + capped local store, downloadable diagnostics.
   useEffect(() => {
