@@ -137,3 +137,18 @@ describe('2D profile utilities', () => {
     expect(maxAbs).toBeCloseTo(1, 5);
   });
 });
+
+describe('extrude cap fan robustness', () => {
+  it('validates a symmetric staircase profile (vertex exactly at fan centre)', () => {
+    const prof: [number, number][] = [[0, 0]];
+    for (let i = 0; i < 10; i += 1) {
+      prof.push([i * 0.28, (i + 1) * 0.175]);
+      prof.push([(i + 1) * 0.28, (i + 1) * 0.175]);
+    }
+    prof.push([2.8, 0]);
+    prof.reverse();
+    const v = validateFeature({ type: 'extrude', profile: prof, depth: 1.2, bevel: 0.012 });
+    expect(v.ok).toBe(true);
+    expect(v.degenerateTriangles).toBe(0);
+  });
+});

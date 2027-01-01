@@ -430,7 +430,20 @@ function buildExtrude(spec: Extract<FeatureSpec, { type: 'extrude' }>): FeatureM
     }
   }
   const capFan = (ringIdx: number[], z: number, flip: boolean) => {
-    const ci = push([centroid[0], centroid[1], z]);
+    // Fan centre at the profile centroid — unless a profile vertex lands
+    // exactly on it (symmetric profiles such as staircases), which would
+    // produce zero-area fan triangles. Nudge deterministically off any
+    // coincident vertex; watertight index pairing is unaffected.
+    const xs = pts.map((q) => q[0]), ys = pts.map((q) => q[1]);
+    const diag = Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)) || 1;
+    const step = diag * 0.001 + 1e-5;
+    let fc: Pt2 = [centroid[0], centroid[1]];
+    for (let k = 0; k < 8; k += 1) {
+      if (!pts.some(([x, y]) => Math.hypot(x - fc[0], y - fc[1]) < 1e-7)) break;
+      const a = (k * Math.PI) / 4 + 0.37;
+      fc = [centroid[0] + Math.cos(a) * step * (k + 1), centroid[1] + Math.sin(a) * step * (k + 1)];
+    }
+    const ci = push([fc[0], fc[1], z]);
     for (let i = 0; i < m; i += 1) {
       const j = (i + 1) % m;
       if (flip) indices.push(ci, ringIdx[j], ringIdx[i]);

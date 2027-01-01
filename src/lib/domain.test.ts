@@ -4,6 +4,7 @@ import {
   normalizeSize, parseProjectFile, serializeProject, templateObjects,
 } from './domain';
 import { parseAssistantCommand } from './assistant';
+import { validateFeature } from './features';
 
 describe('units (§8.3)', () => {
   it('formats metres canonically', () => {
@@ -39,6 +40,20 @@ describe('templates & serialisation (§8.4/§14)', () => {
       expect(objs.length).toBeGreaterThan(3);
       expect(objs.every((o) => o.name.length > 0 && o.layer.length > 0)).toBe(true);
     }
+  });
+  it('templates are feature-based watertight solids (no primitive stacks)', () => {
+    for (const t of ['blank', 'core', 'architecture', 'mechanical', 'product', 'automotive', 'aerospace', 'electrical', 'industrial'] as const) {
+      for (const o of templateObjects(t)) {
+        expect(o.kind, `${t} → ${o.name}`).toBe('feature');
+        expect(o.feature && validateFeature(o.feature).ok, `${t} → ${o.name}`).toBe(true);
+      }
+    }
+    const arch = templateObjects('architecture');
+    expect(arch.some((o) => /annular/i.test(o.name) && o.feature?.type === 'extrude')).toBe(true);
+    expect(arch.some((o) => o.kind === 'cone' || o.kind === 'box')).toBe(false);
+    const auto = templateObjects('automotive');
+    expect(auto.some((o) => /lofted/i.test(o.name) && o.feature?.type === 'loft')).toBe(true);
+    expect(auto.some((o) => o.kind === 'cylinder' || o.kind === 'box')).toBe(false);
   });
   it('round-trips a project through .ga1a JSON', () => {
     const p = createProject('Round trip', 'automotive', 'automotive', 'imperial');

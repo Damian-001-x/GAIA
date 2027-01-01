@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { makeObject, type SceneObject, type Vec3, type Ga1aProject } from './domain';
+import { dimensions, makeObject, type SceneObject, type Vec3, type Ga1aProject } from './domain';
+import { validateFeature } from './features';
 import { annotateObjects, buildRealismReport, findFloating, findIntersections, inferRole } from './realism';
 import { profileForObject, MATERIAL_PROFILE_LIST } from './materials';
 import { diffObjects, measurePair, alignPositions, distributePositions, bomSchedule, equipmentSchedule, areaSchedule, buildCsv } from './analysis';
@@ -122,15 +123,20 @@ describe('analysis', () => {
 });
 
 describe('sketch', () => {
-  it('extrudes rectangles & circles with stated sizes', () => {
+  it('extrudes rectangles & circles as profile features with stated sizes', () => {
     const rect = makeSketch('rectangle', [{ x: 0, z: 0 }, { x: 2, z: 0 }, { x: 2, z: 1 }, { x: 0, z: 1 }]);
     const solid = extrudeSketch(rect, 3);
     expect(solid).toBeTruthy();
-    expect(solid!.size[0]).toBeCloseTo(2, 6);
-    expect(solid!.size[1]).toBeCloseTo(3, 6);
+    expect(solid!.kind).toBe('feature');
+    expect(solid!.feature?.type).toBe('extrude');
+    const dims = dimensions(solid!);
+    expect(dims[0]).toBeCloseTo(2, 6);
+    expect(dims[1]).toBeCloseTo(3, 6);
+    expect(solid!.feature && validateFeature(solid!.feature).ok).toBe(true);
     const circ = makeSketch('circle', [{ x: 1, z: 1 }], { radius: 0.5 });
     const cyl = extrudeSketch(circ, 2);
-    expect(cyl!.kind).toBe('cylinder');
+    expect(cyl!.kind).toBe('feature');
+    expect(cyl!.feature?.type).toBe('extrude');
     expect(ELECTRICAL_SYMBOLS.length).toBeGreaterThanOrEqual(8);
   });
 });
@@ -188,6 +194,12 @@ describe('studio tool palettes', () => {
         const objs = tool.build(0);
         expect(objs.length).toBeGreaterThanOrEqual(1);
         expect(objs.every((o) => o.name && o.kind)).toBe(true);
+        // Feature-first tools (ADR-0004): every placed part is a validated
+        // parametric feature solid — no primitive stacks.
+        for (const o of objs) {
+          expect(o.kind, `${tool.id} → ${o.name}`).toBe('feature');
+          if (o.feature) expect(validateFeature(o.feature).ok, `${tool.id} → ${o.name}`).toBe(true);
+        }
       }
     }
     expect(toolsForStudio('core')).toHaveLength(0);

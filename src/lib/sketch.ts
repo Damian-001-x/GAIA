@@ -1,5 +1,6 @@
-import type { SketchEntity, SketchPoint, SceneObject } from './domain';
-import { createId, makeObject } from './domain';
+import type { SketchEntity, SketchPoint, SceneObject, Vec3 } from './domain';
+import { createId, halfHeight, makeObject } from './domain';
+import { circleLoop2D, featureBounds, rectLoop, type FeatureSpec, type Pt2 } from './features';
 
 /**
  * 2D sketch entities (spec §14.2 Geometry, §4.3 Mechanical, §4.7 Electrical):
@@ -70,20 +71,45 @@ export function sketchBounds(sketches: SketchEntity[]): { minX: number; maxX: nu
 }
 
 /**
- * Extrude a closed sketch into an editable 3D primitive (rectangle → slab/box,
- * circle → cylinder). Lines/points/symbols cannot extrude — returns null with
- * the reason in the log at call sites. Height is a stated assumption.
+ * Extrude a closed sketch as a parametric profile feature (ADR-0004): the
+ * sketch polygon itself is the extrusion profile — rectangle sketches keep
+ * their exact corners, circle sketches extrude a true circular profile.
+ * Lines/points/symbols cannot extrude — returns null (reason logged at call
+ * sites). Height is a stated assumption.
  */
 export function extrudeSketch(s: SketchEntity, heightM = 0.6): SceneObject | null {
   const h = Math.min(100, Math.max(0.02, heightM));
+  const notes = `Extruded from sketch "${s.name}"; height ${h} m assumed.`;
+  const base = { name: `${s.name} extruded`, color: s.color, layer: 'Extruded', material: 'Extruded sketch (assumption: prismatic)', role: 'extrusion', confidence: 'estimated', notes } as const;
+  const build = (spec: FeatureSpec, cx: number, cz: number): SceneObject => {
+    const b = featureBounds(spec).size;
+    const size: Vec3 = [Math.max(0.02, b[0]), Math.max(0.02, b[1]), Math.max(0.02, b[2])];
+    const o = makeObject('feature', { ...base, position: [cx, 0, cz], size, rotationDeg: [90, 0, 0], feature: spec });
+    o.position[1] = halfHeight(o);
+    return o;
+  };
   if (s.kind === 'rectangle' && s.points.length >= 2) {
+    if (s.points.length >= 3) {
+      const cx = s.points.reduce((sum, q) => sum + q.x, 0) / s.points.length;
+      const cz = s.points.reduce((sum, q) => sum + q.z, 0) / s.points.length;
+      let profile: Pt2[] = s.points.map((q) => [q.x - cx, q.z - cz] as Pt2);
+      // extrusion caps assume a consistent (CCW) loop winding
+      let area = 0;
+      for (let i = 0; i < profile.length; i += 1) {
+        const [x1, y1] = profile[i];
+        const [x2, y2] = profile[(i + 1) % profile.length];
+        area += x1 * y2 - x2 * y1;
+      }
+      if (area < 0) profile = [...profile].reverse();
+      return build({ type: 'extrude', profile, depth: h, bevel: Math.min(0.02, h * 0.25) }, cx, cz);
+    }
     const w = Math.abs(s.points[1].x - s.points[0].x) || 0.1;
     const d = Math.abs(s.points[1].z - s.points[0].z) || 0.1;
     const cx = (s.points[0].x + s.points[1].x) / 2, cz = (s.points[0].z + s.points[1].z) / 2;
-    return makeObject('box', { name: `${s.name} extruded`, color: s.color, layer: 'Extruded', material: 'Extruded sketch (assumption: prismatic)', position: [cx, h / 2, cz], size: [w, h, d], role: 'extrusion', confidence: 'estimated', notes: `Extruded from sketch "${s.name}"; height ${h} m assumed.` });
+    return build({ type: 'extrude', profile: rectLoop(w / 2, d / 2), depth: h, bevel: Math.min(0.02, h * 0.25) }, cx, cz);
   }
   if (s.kind === 'circle' && s.points.length >= 1 && s.radius) {
-    return makeObject('cylinder', { name: `${s.name} extruded`, color: s.color, layer: 'Extruded', material: 'Extruded sketch (assumption: prismatic)', position: [s.points[0].x, h / 2, s.points[0].z], size: [s.radius * 2, h, s.radius * 2], role: 'extrusion', confidence: 'estimated', notes: `Extruded from sketch "${s.name}"; height ${h} m assumed.` });
+    return build({ type: 'extrude', profile: circleLoop2D(s.radius, 28), depth: h, bevel: Math.min(0.02, h * 0.25) }, s.points[0].x, s.points[0].z);
   }
   return null;
 }

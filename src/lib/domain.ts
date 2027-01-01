@@ -8,7 +8,7 @@
  * docs/ARCHITECTURE.md.
  */
 
-import { buildFeatureMesh, meshBounds, meshVolumeM3, type FeatureSpec } from './features';
+import { airfoilLoop, buildFeatureMesh, featureBounds, meshBounds, meshVolumeM3, rectLoop, roundedRectLoop, superellipseLoop, type FeatureSpec } from './features';
 
 export type Vec3 = [number, number, number];
 /**
@@ -288,19 +288,7 @@ export function makeObject(
  * geometry3d compose order) over the primitive's local half-extents × scale.
  */
 export function halfHeight(o: SceneObject): number {
-  const [a, b, c] = o.size;
-  let hx = a / 2, hy = b / 2, hz = c / 2;
-  if (o.kind === 'sphere') { hx = hy = hz = a / 2; }
-  if (o.kind === 'torus') { hy = b / 2; hx = hz = a / 2; }
-  hx *= Math.abs(o.scale[0]); hy *= Math.abs(o.scale[1]); hz *= Math.abs(o.scale[2]);
-  const rad = (d: number) => (d * Math.PI) / 180;
-  const [rx, ry, rz] = o.rotationDeg.map(rad);
-  const cx = Math.cos(rx), sx = Math.sin(rx), cy = Math.cos(ry), sy = Math.sin(ry), cz = Math.cos(rz), sz = Math.sin(rz);
-  // R = Rx * Ry * Rz, second row:
-  const r10 = cx * sz + sx * sy * cz;
-  const r11 = cx * cz - sx * sy * sz;
-  const r12 = -sx * cy;
-  return Math.abs(r10) * hx + Math.abs(r11) * hy + Math.abs(r12) * hz;
+  return dimensions(o)[1] / 2;
 }
 
 /** Approximate solid volume in m³ (display meshes, labelled approximate). */
@@ -332,8 +320,30 @@ export function approxVolume(o: SceneObject): number {
 }
 
 /** Overall dimensions (unrotated local size × scale), metres. */
+/**
+ * World-axis-aligned bounding-box dimensions: local extents rotated by the
+ * object's Euler rotation (R = Rx·Ry·Rz, matching three.js 'XYZ'),
+ * extent_i = Σ_j |R_ij| · full_j. Identical to size×scale when unrotated;
+ * correctly reports e.g. a rotX-90° slab extrusion as [w, thickness, d]
+ * instead of its local [w, d, thickness]. Schedules, drawings, plan
+ * projection and scene-completion detection all read world dims from here.
+ */
 export function dimensions(o: SceneObject): Vec3 {
-  return [o.size[0] * o.scale[0], o.size[1] * o.scale[1], o.size[2] * o.scale[2]];
+  const [a, b, c] = o.size;
+  let hx = a / 2, hy = b / 2, hz = c / 2;
+  if (o.kind === 'sphere') { hx = hy = hz = a / 2; }
+  if (o.kind === 'torus') { hy = b / 2; hx = hz = a / 2; }
+  hx *= Math.abs(o.scale[0]); hy *= Math.abs(o.scale[1]); hz *= Math.abs(o.scale[2]);
+  const rad = (d: number) => (d * Math.PI) / 180;
+  const [rx, ry, rz] = o.rotationDeg.map(rad);
+  const cx = Math.cos(rx), sx = Math.sin(rx), cy = Math.cos(ry), sy = Math.sin(ry), cz = Math.cos(rz), sz = Math.sin(rz);
+  const m = [
+    [cy * cz, -cy * sz, sy],
+    [cx * sz + sx * sy * cz, cx * cz - sx * sy * sz, -sx * cy],
+    [sx * sz - cx * sy * cz, sx * cz + cx * sy * sz, cx * cy],
+  ];
+  const half = [hx, hy, hz];
+  return m.map((row) => 2 * (Math.abs(row[0]) * half[0] + Math.abs(row[1]) * half[1] + Math.abs(row[2]) * half[2])) as Vec3;
 }
 
 // ---------------------------------------------------------------- units (§8.3)
@@ -365,79 +375,136 @@ export function formatVolume(m3: number, units: UnitSystem): string {
 }
 
 // ------------------------------------------------------------- templates (§14.1.4)
+// Templates are feature-based starting assemblies (ADR-0004): slabs are
+// sketch-profile extrusions, walls are annular extrusions, bodies are
+// lofts, tanks/bosses are revolutions — never primitive stacks.
 
 export type TemplateId = 'blank' | StudioId;
 
+function tplFeat(spec: FeatureSpec, name: string, color: string, cx: number, baseY: number, cz: number, opts: Partial<SceneObject> & { rot?: Vec3 } = {}): SceneObject {
+  const { rot, ...rest } = opts;
+  const b = featureBounds(spec).size;
+  const size: Vec3 = [Math.max(0.02, b[0]), Math.max(0.02, b[1]), Math.max(0.02, b[2])];
+  const o = makeObject('feature', { ...rest, name, color, position: [cx, baseY, cz], size, rotationDeg: rot ?? rest.rotationDeg ?? [0, 0, 0], feature: spec });
+  o.position[1] = baseY + halfHeight(o);
+  return o;
+}
+
+function tplFeatC(spec: FeatureSpec, name: string, color: string, centre: Vec3, opts: Partial<SceneObject> & { rot?: Vec3 } = {}): SceneObject {
+  const { rot, ...rest } = opts;
+  const b = featureBounds(spec).size;
+  const size: Vec3 = [Math.max(0.02, b[0]), Math.max(0.02, b[1]), Math.max(0.02, b[2])];
+  return makeObject('feature', { ...rest, name, color, position: centre, size, rotationDeg: rot ?? rest.rotationDeg ?? [0, 0, 0], feature: spec });
+}
+
+/** Flat slab from a rounded-rect sketch profile extrusion (rotated flat). */
+const tplSlab = (name: string, color: string, w: number, d: number, thick: number, cx: number, cz: number, baseY: number, opts: Partial<SceneObject> & { rot?: Vec3 } = {}): SceneObject =>
+  tplFeat({ type: 'extrude', profile: roundedRectLoop(w / 2, d / 2, Math.min(0.08, w / 4, d / 4), 2), depth: thick, bevel: Math.min(0.03, thick * 0.3) }, name, color, cx, baseY, cz, { rot: [90, 0, 0], ...opts });
+
+/** Bevelled prismatic part as ONE profile extrusion (not a scaled cube). */
+const tplBox = (name: string, color: string, w: number, h: number, d: number, cx: number, baseY: number, cz: number, opts: Partial<SceneObject> & { rot?: Vec3 } = {}): SceneObject =>
+  tplFeat({ type: 'extrude', profile: rectLoop(w / 2, h / 2), depth: d, bevel: Math.min(0.025, w * 0.18, h * 0.18, d * 0.3) }, name, color, cx, baseY, cz, opts);
+
+/** Wheel as one revolved solid: tyre carcass + rim face + hub, single profile. */
+const tplWheelSpec = (r: number, w: number): FeatureSpec => ({
+  type: 'revolution', segments: 30,
+  profile: [[0.02, -w / 2], [r * 0.52, -w / 2], [r * 0.92, -w / 2 + 0.015], [r, -w * 0.3], [r, w * 0.3], [r * 0.92, w / 2 - 0.015], [r * 0.52, w / 2], [0.02, w / 2]],
+});
+
 export function templateObjects(template: TemplateId): SceneObject[] {
-  const at = (o: SceneObject, pos: Vec3) => ({ ...o, position: pos });
   switch (template) {
     case 'blank':
     case 'core':
-      return [makeObject('plane', { name: 'Ground slab', color: '#64748b', position: [0, 0.03, 0], layer: 'Site' })];
+      return [tplSlab('Ground slab', '#64748b', 12, 12, 0.06, 0, 0, 0, { layer: 'Site', material: 'Ground (visual)' })];
     case 'architecture':
       return [
-        makeObject('plane', { name: 'Site slab', color: '#78716c', position: [0, 0.03, 0], size: [12, 0.06, 9], layer: 'Site' }),
-        makeObject('box', { name: 'Wall — north', color: '#e7e5e4', position: [0, 1.5, -2.5], size: [7, 3, 0.25], layer: 'Architecture' }),
-        makeObject('box', { name: 'Wall — south (with opening gap)', color: '#e7e5e4', position: [-2.1, 1.5, 2.5], size: [2.8, 3, 0.25], layer: 'Architecture' }),
-        makeObject('box', { name: 'Wall — south R', color: '#e7e5e4', position: [2.6, 1.5, 2.5], size: [1.8, 3, 0.25], layer: 'Architecture' }),
-        makeObject('box', { name: 'Wall — header over opening', color: '#e7e5e4', position: [-0.4, 2.55, 2.5], size: [1.4, 0.9, 0.25], layer: 'Architecture' }),
-        makeObject('box', { name: 'Wall — east', color: '#e7e5e4', position: [3.5, 1.5, 0], size: [0.25, 3, 5], layer: 'Architecture' }),
-        makeObject('box', { name: 'Wall — west', color: '#e7e5e4', position: [-3.5, 1.5, 0], size: [0.25, 3, 5], layer: 'Architecture' }),
-        at(makeObject('cone', { name: 'Pyramid roof (concept)', color: '#b45309', size: [8.4, 2.2, 6.2], layer: 'Architecture' }), [0, 4.1, 0]),
-        makeObject('box', { name: 'Interior floor', color: '#a8a29e', position: [0, 0.09, 0], size: [6.8, 0.06, 4.8], layer: 'Architecture' }),
-        makeObject('box', { name: 'Window glazing (concept)', color: '#7dd3fc', position: [1.6, 1.7, -2.5], size: [1.6, 1.2, 0.06], layer: 'Openings' }),
+        tplSlab('Site slab', '#78716c', 12, 9, 0.06, 0, 0, 0, { layer: 'Site', material: 'Concrete (visual)' }),
+        tplFeat({
+          type: 'extrude', segments: 36,
+          profile: roundedRectLoop(3.5, 2.5, 0.06, 2),
+          inner: roundedRectLoop(3.25, 2.25, 0.05, 2),
+          depth: 3,
+        }, 'Wall shell — annular extrusion (concept)', '#e7e5e4', 0, 0.06, 0, { rot: [90, 0, 0], layer: 'Architecture', material: 'Masonry (visual)', role: 'wall', notes: 'One annular wall-ring extrusion (ADR-0004); openings to be reviewed.' }),
+        tplFeat({
+          type: 'extrude', profile: [[-3.1, 0], [3.1, 0], [0, 1.6]], depth: 7.6, bevel: 0.03,
+        }, 'Gable roof — profile extrusion (concept)', '#b45309', 0, 3.06, 0, { rot: [0, 90, 0], layer: 'Architecture', material: 'Roofing (visual)', role: 'roof' }),
+        tplSlab('Interior floor', '#a8a29e', 6.8, 4.8, 0.06, 0, 0, 0.06, { layer: 'Architecture', material: 'Concrete (visual)' }),
+        tplBox('Window glazing (concept)', '#7dd3fc', 1.6, 1.2, 0.06, -1.6, 1.2, 2.53, { layer: 'Openings', material: 'Glass (visual)', role: 'opening-window' }),
+        tplBox('Window glazing (concept)', '#7dd3fc', 1.6, 1.2, 0.06, 1.6, 1.2, 2.53, { layer: 'Openings', material: 'Glass (visual)', role: 'opening-window' }),
       ];
     case 'mechanical':
       return [
-        makeObject('box', { name: 'Base plate', color: '#94a3b8', position: [0, 0.18, 0], size: [4.4, 0.36, 3.0], layer: 'Part 1' }),
-        makeObject('cylinder', { name: 'Boss', color: '#818cf8', position: [-1.2, 0.86, 0], size: [1.5, 1.0, 1.5], layer: 'Part 1' }),
-        makeObject('cylinder', { name: 'Bore (visual)', color: '#1e293b', position: [-1.2, 1.37, 0], size: [0.7, 0.04, 0.7], layer: 'Part 1' }),
-        makeObject('box', { name: 'Key block', color: '#38bdf8', position: [1.2, 0.66, 0], size: [1.4, 0.6, 1.0], layer: 'Part 1' }),
+        tplFeat({ type: 'extrude', profile: roundedRectLoop(2.2, 1.5, 0.08, 2), depth: 0.36, bevel: 0.03 }, 'Base plate — extruded (concept)', '#94a3b8', 0, 0, 0, { rot: [90, 0, 0], layer: 'Part 1', material: 'Concept steel', role: 'mechanical-part' }),
+        tplFeat({ type: 'revolution', segments: 36, profile: [[0.03, 0], [0.75, 0], [0.75, 0.95], [0.66, 1.08], [0.03, 1.08]] }, 'Boss — revolved (concept)', '#818cf8', -1.2, 0.36, 0, { layer: 'Part 1', material: 'Concept steel', role: 'mechanical-part' }),
+        tplFeat({ type: 'revolution', segments: 28, profile: [[0.03, -0.03], [0.3, -0.03], [0.3, 0.03], [0.03, 0.03]] }, 'Bore (visual)', '#1e293b', -1.2, 1.44, 0, { layer: 'Part 1', material: 'Dark bore (visual)', role: 'mechanical-part' }),
+        tplBox('Key block — extruded (concept)', '#38bdf8', 1.4, 0.6, 1.0, 1.2, 0.36, 0, { layer: 'Part 1', material: 'Concept steel', role: 'mechanical-part' }),
         ...([-1.9, 1.9].flatMap((x) => [-1.2, 1.2].map((z) =>
-          makeObject('cylinder', { name: 'Bolt', color: '#cbd5e1', position: [x, 0.5, z], size: [0.32, 0.3, 0.32], layer: 'Fasteners' })))),
+          tplFeat({ type: 'revolution', segments: 6, profile: [[0.03, 0], [0.09, 0], [0.13, 0.1], [0.13, 0.2], [0.05, 0.26], [0.03, 0.26]] }, 'Bolt — hex-head revolution (concept)', '#cbd5e1', x, 0.36, z, { layer: 'Fasteners', material: 'Concept steel', role: 'mechanical-part' })))),
       ];
     case 'product':
       return [
-        makeObject('box', { name: 'Enclosure body', color: '#34d399', position: [0, 0.75, 0], size: [2.6, 1.5, 1.8], layer: 'Product' }),
-        makeObject('box', { name: 'Lid', color: '#065f46', position: [0, 1.58, 0], size: [2.75, 0.16, 1.95], layer: 'Product' }),
-        makeObject('plane', { name: 'Display (concept)', color: '#0ea5e9', position: [-0.55, 1.67, 0], size: [1.2, 0.03, 0.85], layer: 'Product' }),
-        makeObject('cylinder', { name: 'Control dial', color: '#fbbf24', position: [0.8, 1.72, 0], size: [0.55, 0.12, 0.55], layer: 'Product' }),
-        makeObject('cylinder', { name: 'Feet ×4 (1 of 4)', color: '#334155', position: [0, 0.05, 0], size: [0.3, 0.1, 0.3], layer: 'Product' }),
+        ...([-1.05, 1.05].flatMap((x) => [-0.68, 0.68].map((z) =>
+          tplFeat({ type: 'revolution', segments: 22, profile: [[0.03, 0], [0.15, 0], [0.15, 0.08], [0.1, 0.12], [0.03, 0.12]] }, 'Foot — revolved pad (concept)', '#334155', x, 0, z, { layer: 'Product', material: 'Rubber (visual)', role: 'component' })))),
+        tplFeat({ type: 'extrude', profile: roundedRectLoop(1.3, 0.75, 0.12, 3), depth: 1.8, bevel: 0.04 }, 'Enclosure body — extruded shell (concept)', '#34d399', 0, 0.12, 0, { layer: 'Product', material: 'Plastic (visual)', role: 'primary-structure', notes: 'Wall thickness/process (moulding?) to confirm.' }),
+        tplSlab('Lid — extruded (concept)', '#065f46', 2.75, 1.95, 0.14, 0, 0, 1.62, { layer: 'Product', material: 'Plastic (visual)', role: 'primary-structure' }),
+        tplBox('Display (concept)', '#0ea5e9', 1.2, 0.05, 0.85, -0.55, 1.76, 0, { layer: 'Product', material: 'Glass (visual)', role: 'electrical' }),
+        tplFeat({ type: 'revolution', segments: 28, profile: [[0.03, 0], [0.27, 0], [0.27, 0.08], [0.2, 0.14], [0.03, 0.14]] }, 'Control dial — revolved (concept)', '#fbbf24', 0.8, 1.76, 0, { layer: 'Product', material: 'Plastic (visual)', role: 'component' }),
       ];
-    case 'automotive':
+    case 'automotive': {
+      const L = 4.6, W = L * 0.43, r = 0.34 * (L / 4.4), bodyBase = r + 0.1;
+      const bodyStations: [number, number, number, number][] = [
+        [-0.5, 0.3, 0.16, -0.1], [-0.42, 0.44, 0.26, -0.04], [-0.2, 0.5, 0.32, 0],
+        [0.05, 0.5, 0.33, 0], [0.3, 0.47, 0.29, -0.02], [0.44, 0.42, 0.22, -0.05], [0.5, 0.3, 0.14, -0.07],
+      ];
       return [
-        makeObject('box', { name: 'Body shell (concept)', color: '#f472b6', position: [0, 0.85, 0], size: [4.6, 1.1, 1.9], layer: 'Body' }),
-        makeObject('box', { name: 'Cabin / greenhouse', color: '#7dd3fc', position: [-0.3, 1.65, 0], size: [2.2, 0.7, 1.7], layer: 'Body' }),
-        makeObject('box', { name: 'Nose taper block', color: '#f472b6', position: [2.5, 0.7, 0], size: [0.7, 0.8, 1.8], rotationDeg: [0, 0, -12], layer: 'Body' }),
-        ...([-1.55, 1.55].flatMap((x) => [-0.98, 0.98].map((z) =>
-          makeObject('cylinder', { name: 'Wheel (concept)', color: '#111827', position: [x, 0.42, z], size: [0.84, 0.3, 0.84], rotationDeg: [90, 0, 0], layer: 'Wheels' })))),
-        makeObject('plane', { name: 'Ground reference', color: '#475569', position: [0, 0.02, 0], size: [8, 0.04, 4], layer: 'Site' }),
+        tplSlab('Ground reference', '#475569', 8, 4, 0.06, 0, 0, 0, { layer: 'Site', material: 'Ground (visual)' }),
+        tplFeat({
+          type: 'loft', segments: 28,
+          sections: bodyStations.map(([fx, hw, hh, cy]) => ({ x: fx * L, points: superellipseLoop(hw * W, hh * (L / 4.4) * 2, 2.8, 24, { cy }) })),
+        }, 'Body shell — lofted (concept)', '#f472b6', 0, bodyBase, 0, { layer: 'Body', material: 'Painted concept surface' }),
+        tplFeat({
+          type: 'loft', segments: 24,
+          sections: [
+            { x: -0.24 * L, points: superellipseLoop(W * 0.34, 0.2, 3, 22, { cy: 0.02, flatBottom: -0.12 }) },
+            { x: -0.1 * L, points: superellipseLoop(W * 0.42, 0.27, 3, 22, { cy: 0.05, flatBottom: -0.12 }) },
+            { x: 0.08 * L, points: superellipseLoop(W * 0.42, 0.27, 3, 22, { cy: 0.05, flatBottom: -0.12 }) },
+            { x: 0.2 * L, points: superellipseLoop(W * 0.35, 0.2, 3, 22, { cy: 0.03, flatBottom: -0.12 }) },
+          ],
+        }, 'Cabin — lofted (concept)', '#7dd3fc', -L * 0.07, bodyBase + 0.42, 0, { layer: 'Body', material: 'Glass (visual)' }),
+        ...([-1, 1].flatMap((sx) => [-1, 1].map((sz) =>
+          tplFeat(tplWheelSpec(r, 0.3), 'Wheel — revolved (concept)', '#111827', sx * L * 0.32, 0.02, sz * (W / 2 - 0.06), { rot: [90, 0, 0], layer: 'Wheels', material: 'Tyre (visual)' })))),
       ];
+    }
     case 'aerospace':
       return [
-        makeObject('cylinder', { name: 'Fuselage (concept)', color: '#e2e8f0', position: [0, 1.6, 0], size: [1.5, 7, 1.5], rotationDeg: [0, 0, 90], layer: 'Airframe' }),
-        makeObject('cone', { name: 'Nose cone (concept)', color: '#60a5fa', position: [4.3, 1.6, 0], size: [1.5, 1.8, 1.5], rotationDeg: [0, 0, -90], layer: 'Airframe' }),
-        makeObject('box', { name: 'Main wing', color: '#93c5fd', position: [0.2, 1.45, 0], size: [1.5, 0.12, 6.4], layer: 'Airframe' }),
-        makeObject('box', { name: 'Tailplane', color: '#93c5fd', position: [-3.3, 1.8, 0], size: [0.9, 0.1, 2.6], layer: 'Airframe' }),
-        makeObject('box', { name: 'Fin', color: '#93c5fd', position: [-3.3, 2.5, 0], size: [0.9, 1.3, 0.1], layer: 'Airframe' }),
-        makeObject('plane', { name: 'Display plinth', color: '#475569', position: [0, 0.4, 0], size: [9, 0.08, 7], layer: 'Site' }),
-        makeObject('box', { name: 'Support pylon', color: '#64748b', position: [0, 0.85, 0], size: [0.5, 0.8, 0.5], layer: 'Site' }),
+        tplSlab('Display plinth', '#475569', 9, 7, 0.08, 0, 0, 0, { layer: 'Site', material: 'Concrete (visual)' }),
+        tplBox('Support pylon — extruded (concept)', '#64748b', 0.5, 0.8, 0.5, 0, 0.08, 0, { layer: 'Site', material: 'Concept steel' }),
+        tplFeatC({
+          type: 'loft', segments: 28,
+          sections: [[-3.5, 0.5], [-2, 0.72], [0, 0.78], [2, 0.7], [3.2, 0.48], [3.9, 0.16]].map(([x, rr]) => ({ x, points: superellipseLoop(rr, rr, 2, 20) })),
+        }, 'Fuselage — lofted (concept)', '#e2e8f0', [0, 1.6, 0], { layer: 'Airframe', material: 'Aluminium (concept)', role: 'primary-structure' }),
+        tplFeatC({ type: 'extrude', profile: airfoilLoop(1.5, 0.12, 16), depth: 6.4, bevel: 0.01 }, 'Main wing — airfoil extrusion (concept)', '#93c5fd', [0.2, 1.45, 0], { layer: 'Airframe', material: 'Composite (concept)', role: 'wing' }),
+        tplFeatC({ type: 'extrude', profile: airfoilLoop(0.9, 0.12, 14), depth: 2.6, bevel: 0.01 }, 'Tailplane — airfoil extrusion (concept)', '#93c5fd', [-3.3, 1.85, 0], { layer: 'Airframe', material: 'Composite (concept)', role: 'wing' }),
+        tplFeatC({ type: 'extrude', profile: [[-0.5, 0], [0.45, 0], [0.15, 1.35], [-0.3, 1.35]], depth: 0.1, bevel: 0.015 }, 'Fin — profile extrusion (concept)', '#93c5fd', [-3.3, 2.5, 0], { layer: 'Airframe', material: 'Composite (concept)', role: 'wing' }),
       ];
     case 'electrical':
       return [
-        makeObject('box', { name: 'Panel board (concept)', color: '#facc15', position: [0, 1.4, 0], size: [3.4, 2.4, 0.16], layer: 'Panel' }),
-        makeObject('box', { name: 'Breaker row (concept)', color: '#1f2937', position: [-0.9, 1.7, 0.14], size: [1.4, 0.7, 0.12], layer: 'Panel' }),
-        makeObject('box', { name: 'Controller module', color: '#38bdf8', position: [0.95, 1.65, 0.16], size: [0.9, 1.1, 0.18], layer: 'Devices' }),
-        makeObject('cylinder', { name: 'Indicator lamp', color: '#ef4444', position: [0.95, 1.15, 0.2], size: [0.22, 0.1, 0.22], rotationDeg: [90, 0, 0], layer: 'Devices' }),
-        makeObject('plane', { name: 'Floor reference', color: '#475569', position: [0, 0.02, 0], size: [7, 0.04, 4], layer: 'Site' }),
+        tplSlab('Floor reference', '#475569', 7, 4, 0.05, 0, 0, 0, { layer: 'Site', material: 'Ground (visual)' }),
+        tplBox('Panel board — extruded (concept)', '#facc15', 3.4, 2.4, 0.16, 0, 0.2, 0, { layer: 'Panel', material: 'Painted surface (visual)', role: 'electrical', notes: 'Concept placement — protection design by qualified electrician.' }),
+        tplBox('Breaker row — extruded (concept)', '#1f2937', 1.4, 0.7, 0.12, -0.9, 1.35, 0.14, { layer: 'Panel', material: 'Plastic (visual)', role: 'electrical' }),
+        tplBox('Controller module — extruded (concept)', '#38bdf8', 0.9, 1.1, 0.18, 0.95, 1.1, 0.2, { layer: 'Devices', material: 'Plastic (visual)', role: 'electrical' }),
+        tplFeatC({ type: 'revolution', segments: 22, profile: [[0.03, -0.05], [0.11, -0.05], [0.1, 0.03], [0.05, 0.08], [0.03, 0.08]] }, 'Indicator lamp — revolved (concept)', '#ef4444', [0.95, 1.2, 0.32], { rot: [90, 0, 0], layer: 'Devices', material: 'Lamp (visual)' }),
       ];
     case 'industrial':
       return [
-        makeObject('plane', { name: 'Facility floor', color: '#57534e', position: [0, 0.03, 0], size: [14, 0.06, 10], layer: 'Site' }),
-        makeObject('box', { name: 'Machine 1 (concept)', color: '#fb923c', position: [-3.4, 0.9, -2], size: [2.6, 1.8, 1.8], layer: 'Equipment' }),
-        makeObject('box', { name: 'Conveyor concept', color: '#94a3b8', position: [1.6, 0.7, -2], size: [5.2, 0.5, 1.1], layer: 'Equipment' }),
-        makeObject('cylinder', { name: 'Tank (concept)', color: '#e7e5e4', position: [4.2, 1.1, 2.4], size: [1.8, 2.2, 1.8], layer: 'Equipment' }),
-        makeObject('box', { name: 'Storage rack', color: '#78716c', position: [-4.2, 1.2, 2.6], size: [3.2, 2.4, 1.2], layer: 'Equipment' }),
+        tplSlab('Facility floor', '#57534e', 14, 10, 0.06, 0, 0, 0, { layer: 'Site', material: 'Ground (visual)' }),
+        tplBox('Machine 1 — extruded (concept)', '#fb923c', 2.6, 1.8, 1.8, -3.4, 0, -2, { layer: 'Equipment', material: 'Painted surface (visual)', role: 'primary-structure' }),
+        tplBox('Conveyor frame — extruded (concept)', '#94a3b8', 5.2, 0.5, 1.1, 1.6, 0.45, -2, { layer: 'Equipment', material: 'Concept steel', role: 'primary-structure' }),
+        tplBox('Conveyor belt (visual)', '#1f2937', 5.2, 0.08, 0.9, 1.6, 0.95, -2, { layer: 'Equipment', material: 'Rubber (visual)', role: 'component' }),
+        tplFeat({ type: 'revolution', segments: 30, profile: [[0.03, 0], [0.72, 0.06], [0.9, 0.45], [0.9, 1.75], [0.72, 2.14], [0.03, 2.2]] }, 'Tank — revolved vessel (concept)', '#e7e5e4', 4.2, 0, 2.4, { layer: 'Equipment', material: 'Aluminium (concept)', role: 'tank', notes: 'Pressure/contents unspecified — concept only.' }),
+        tplBox('Rack upright L — extruded (concept)', '#3b82f6', 0.14, 2.4, 1.2, -5.7, 0, 2.4, { layer: 'Storage', material: 'Painted surface (visual)', role: 'primary-structure' }),
+        tplBox('Rack upright R — extruded (concept)', '#3b82f6', 0.14, 2.4, 1.2, -2.7, 0, 2.4, { layer: 'Storage', material: 'Painted surface (visual)', role: 'primary-structure' }),
+        ...[0.6, 1.4, 2.2].map((lvl, i) => tplSlab(`Rack shelf ${i + 1} — extruded (concept)`, '#a8a29e', 3.2, 1.3, 0.08, -4.2, 2.4, lvl, { layer: 'Storage', material: 'Concept steel', role: 'primary-structure' })),
       ];
   }
 }
